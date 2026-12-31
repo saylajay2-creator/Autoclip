@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Older phone chips (Cortex-A73/A53 and the like) lack newer instructions. Run the real AI on an imitation of one.
 set -uo pipefail
-sudo apt-get install -y -q qemu-user-static > /dev/null
+sudo apt-get update -q > /dev/null; sudo apt-get install -y -q qemu-user-static > /dev/null
 S=native/static; D=$(mktemp -d); HF=https://huggingface.co
 curl -sfL -o $D/w.bin $HF/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin
 curl -sfL -o $D/q.gguf $HF/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf
