@@ -9,4 +9,5 @@ starts = sorted(round(c["a"]) for c in got)
 assert starts == [17, 63, 101], starts
 assert all(c["b"] - c["a"] < 32 for c in got), got
 assert not any("parking" in c["text"] or "shelves" in c["text"] for c in got)
+assert any("saved my whole business" in c["text"] for c in got), "the story lost its ending"
 print("ok")

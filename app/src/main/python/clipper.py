@@ -327,7 +327,7 @@ def candidates(sents, exc, lo, hi, limit):
                 break
             if d >= lo * 0.85:      # better a bit short than a dull extra sentence
                 found.append({"a": sents[i]["a"], "b": sents[j]["b"], "i": i, "j": j,
-                              "score": value(sents[i:j + 1], marks[i:j + 1])})
+                              "score": value(sents[i:j + 1], marks[i:j + 1]) - (1.0 if d < lo else 0.0)})
     found.sort(key=lambda c: -c["score"])
     picked = []
     for c in found:
