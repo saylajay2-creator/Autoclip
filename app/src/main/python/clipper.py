@@ -235,8 +235,24 @@ LAUGH = re.compile(r"laugh|chuckl|applause|cheer", re.I)
 WEAK_START = re.compile(r"^(and|but|so|because|or|also|which|then|he|she|they|it|that|those|um|uh)\b", re.I)
 
 
+def split_up(segs):
+    """Whisper sometimes returns several sentences as one lump. Share its time out by length."""
+    for a, b, text in segs:
+        parts = re.split(r"(?<=[a-z0-9][.?!])\s+(?=[A-Z\"'])", text)
+        if len(parts) == 1 or b <= a:
+            yield a, b, text
+            continue
+        size = float(sum(len(p) for p in parts))
+        for p in parts:
+            end = a + (b - a) * len(p) / size
+            size -= len(p)
+            yield a, end, p
+            a = end
+
+
 def to_sentences(segs):
     out, cur = [], None
+    segs = split_up(segs)
     for a, b, text in segs:
         laugh = bool(LAUGH.search(text))
         clean = re.sub(r"\s+", " ", NOISE.sub(" ", text)).strip()
@@ -510,6 +526,33 @@ def words_from(raw):
     return out
 
 
+def bare(text):
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def line_up(words, text, at, end):
+    """The exact first and last word of the chosen text, near where they were expected (seconds)."""
+    heard = [(bare(w[2]) or [""])[0] for w in words]
+    want = bare(text)
+
+    def find(goal, expected, when):
+        best = None
+        for i in range(len(words) - len(goal) + 1):
+            same = sum(x == y for x, y in zip(heard[i:], goal))
+            off = abs(when(i) - expected)
+            if same * 2 > len(goal) and off < 5 and (best is None or (same - off * 0.3) > best[0]):
+                best = (same - off * 0.3, i)
+        return best[1] if best else None
+    n = min(4, len(want))
+    if not words or not n:
+        return None
+    first = find(want[:n], at, lambda i: words[i][0])
+    last = find(want[-n:], end, lambda i: words[i + n - 1][1])
+    if first is None or last is None or last + n - 1 <= first:
+        return None
+    return first, last + n - 1
+
+
 def ass_time(t):
     c = max(0, int(round(t * 100)))
     return "%d:%02d:%02d.%02d" % (c // 360000, c // 6000 % 60, c // 100 % 60, c % 100)
@@ -560,15 +603,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if title:
         lines.append("Dialogue: 1,%s,%s,Title,,0,0,0,,%s" % (ass_time(0), ass_time(dur), ass_text(title)))
     groups = group_words(words)
+    free = 0.0
     for gi, g in enumerate(groups):
         limit = groups[gi + 1][0][0] if gi + 1 < len(groups) else dur
         end = min(limit, g[-1][1] + 0.35)
         for i, w in enumerate(g):
-            stop = g[i + 1][0] if i + 1 < len(g) else max(end, w[0] + 0.08)
+            begin = max(free, w[0])
+            free = stop = max(begin + 0.04, g[i + 1][0] if i + 1 < len(g) else end)
             text = " ".join(
                 ("{\\c&H00E5FF&\\fscx108\\fscy108}%s{\\r}" if i == j else "%s") % ass_text(plain(x[2]).upper())
                 for j, x in enumerate(g))
-            lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,%s" % (ass_time(w[0]), ass_time(stop), text))
+            lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,{\\pos(540,1480)}%s" % (ass_time(begin), ass_time(stop), text))
     with open(path, "w", encoding="utf-8") as f:
         f.write(head + "\n".join(lines) + "\n")
 
@@ -637,23 +682,39 @@ def make(job):
         n = len(chosen)
         text = "clip %d of %d" % (i + 1, n)
         job.progress(5, i / n, text, True)
-        start = max(0.0, c["a"] - 0.25)
-        dur = min(total, c["b"] + 0.5) - start
         title = plain(str(c["title"])).strip("\"' .")
         if len(title) > 70:
             title = title[:70].rsplit(" ", 1)[0]
-        cid = key("%.2f %.2f" % (start, dur))
+        cid = key("%.2f %.2f" % (c["a"], c["b"]))
         tag = key("%s %s %s %s %s" % (cid, job.style, job.small, job.title, title))
         if tag not in done:
+            # listen again with the better model, a little wider than the clip
+            wide = max(0.0, c["a"] - 2.5)
             words_path = os.path.join(job.work, "words-%s.json" % cid)
             if not os.path.exists(words_path):
                 part = os.path.join(job.work, "clip.wav")
-                ffmpeg(job, ["-ss", "%.3f" % start, "-t", "%.3f" % dur, "-i", wav, "-c", "copy", part])
+                ffmpeg(job, ["-ss", "%.3f" % wide, "-t", "%.3f" % (min(total, c["b"] + 2.5) - wide),
+                             "-i", wav, "-c", "copy", part])
                 raw = whisper(job, job.model("ggml-small.en-q5_1.bin"), part, ["-ojf"],
                               lambda f: job.progress(5, (i + 0.4 * f) / n, text))
                 save_json(words_path, words_from(raw))
                 os.remove(part)
-            make_ass(os.path.join(job.work, "clip.ass"), load_json(words_path), title if job.title else "", dur)
+            words = load_json(words_path)
+            exact = line_up(words, c["text"], c["a"] - wide, c["b"] - wide)
+            if exact:
+                first, last = exact
+                before = words[first - 1][1] if first else 0.0
+                after = words[last + 1][0] if last + 1 < len(words) else words[last][1] + 0.6
+                begin = max(words[first][0] - 0.2, min(before, words[first][0]))
+                finish = max(words[last][1] + 0.05, min(words[last][1] + 0.6, after - 0.05))
+                words = words[first:last + 1]
+            else:
+                begin, finish = max(0.0, c["a"] - wide - 0.25), c["b"] - wide + 0.5
+                words = [w for w in words if w[0] >= begin and w[1] <= finish + 0.2]
+            start = wide + begin
+            dur = min(total - start, finish - begin)
+            words = [[max(0.0, w[0] - begin), w[1] - begin, w[2]] for w in words]
+            make_ass(os.path.join(job.work, "clip.ass"), words, title if job.title else "", dur)
             safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
             out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
             render(job, start, dur, fps, (i + 0.4) / n, 0.6 / n, text, out)

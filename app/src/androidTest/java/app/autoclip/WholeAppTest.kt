@@ -88,7 +88,7 @@ class WholeAppTest {
             log.append("\n${c.start} ${c.duration}\n${c.title}\n${c.post}\n")
             app.contentResolver.openInputStream(Uri.parse(c.uri))!!.use { i -> File(out, "clip$n.mp4").outputStream().use { i.copyTo(it) } }
         }
-        File(app.filesDir, "work").walk().filter { it.name.startsWith("rough") || it.name == "ratings.json" || it.name == "ai.log" }
+        File(app.filesDir, "work").walk().filter { it.name.startsWith("rough") || it.name.startsWith("words") || it.name == "ratings.json" || it.name == "ai.log" }
             .forEach { it.copyTo(File(out, it.name), true) }
         File(out, "log.txt").writeText(log.toString())
     }

@@ -3,11 +3,18 @@ import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, "../app/src/main/python"))
 import clipper
-sents = clipper.to_sentences(json.load(open(os.path.join(here, "talk_transcript.json"))))
-got = clipper.candidates(sents, [0.0] * 400, 25, 60, 9)[:3]
-starts = sorted(round(c["a"]) for c in got)
-assert starts == [17, 63, 101], starts
-assert all(c["b"] - c["a"] < 32 for c in got), got
-assert not any("parking" in c["text"] or "shelves" in c["text"] for c in got)
-assert any("saved my whole business" in c["text"] for c in got), "the story lost its ending"
+for name in ("talk_transcript.json", "talk_transcript_lumps.json"):     # the second has several sentences per line
+    sents = clipper.to_sentences(json.load(open(os.path.join(here, name))))
+    got = clipper.candidates(sents, [0.0] * 400, 25, 60, 9)[:3]
+    text = " | ".join(c["text"] for c in got)
+    for good in ("worst mistake", "saved my whole business", "nobody tells you", "look at first", "What if I told you", "number one"):
+        assert good in text, (name, good, text)
+    for dull in ("parking", "shelves", "Welcome", "map on the wall"):
+        assert dull not in text, (name, dull, text)
+words = [[0, .3, "wall."], [1, 1.2, "What"], [1.2, 1.4, "if"], [1.4, 1.5, "I"], [1.5, 1.9, "told"], [2, 2.2, "you"],
+         [3, 3.2, "our"], [3.2, 3.5, "number"], [3.5, 3.9, "one."], [5, 5.3, "That"]]
+assert clipper.line_up(words, "What if I told you our number one.", 1.4, 3.2) == (1, 8)
+clipper.make_ass("/tmp/t.ass", [[0, .5, "a"], [.5, .5, "b"], [.5, .52, "c."], [.53, 1, "d"]], "", 2)
+times = [l.split(",")[1:3] for l in open("/tmp/t.ass") if l.startswith("Dialogue")]
+assert all(x[1] <= y[0] for x, y in zip(times, times[1:])), times
 print("ok")
