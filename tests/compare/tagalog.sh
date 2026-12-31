@@ -5,8 +5,15 @@ R=$PWD; W=$(mktemp -d); cd $W; HF=https://huggingface.co
 O="-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CPU_ARM_ARCH=armv8-a"
 if [ $1 = hear ]; then
   git clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w
-  cmake -S w -B wb $O -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF > /dev/null; ninja -C wb whisper-cli | tail -1
+  cmake -S w -B wb $O -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF > /dev/null; ninja -C wb whisper-cli whisper-quantize | tail -1
   for m in base-q5_1 small-q5_1 medium-q5_0 large-v3-turbo-q5_0; do curl -sfL -o $m.bin $HF/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin; done
+  pip install -q --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu; pip install -q --break-system-packages transformers safetensors huggingface_hub numpy
+  git clone -q --depth 1 https://github.com/openai/whisper oai
+  for r in sapinsapin/whisper-small-fsc arun100/whisper-base-tl-1 arun100/whisper-small-tl-1; do
+    n=$(basename $r); python3 $R/tests/compare/fetch.py $r $n || continue
+    mkdir -p g-$n; python3 w/models/convert-h5-to-ggml.py $n oai g-$n > conv.log 2>&1 || { tail -5 conv.log; continue; }
+    wb/bin/whisper-quantize g-$n/ggml-model.bin $n.bin q5_1 | tail -1; ls -la $n.bin
+  done
   curl -sfL -o t.tsv $HF/datasets/google/fleurs/resolve/main/data/fil_ph/test.tsv
   curl -sfL $HF/datasets/google/fleurs/resolve/main/data/fil_ph/audio/test.tar.gz | tar xz
   python3 $R/tests/compare/hear_tl.py wb/bin/whisper-cli
