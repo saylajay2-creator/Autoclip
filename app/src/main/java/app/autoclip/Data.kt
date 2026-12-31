@@ -28,19 +28,19 @@ class App : Application() {
 data class Settings(
     val clips: Int = 5, val shortest: Int = 25, val longest: Int = 60, val style: String = "blur",
     val title: Boolean = true, val small: Boolean = false, val test: Boolean = false,
-    val place: String = "normal", val chip: Boolean = true,
+    val place: String = "normal",
 ) {
     fun save(c: Context) = prefs(c).edit().putInt("clips", clips).putInt("shortest", shortest)
         .putInt("longest", longest).putString("style", style).putBoolean("title", title)
         .putBoolean("small", small).putBoolean("test", test)
-        .putString("place", place).putBoolean("chip", chip).apply()
+        .putString("place", place).apply()
 
     companion object {
         private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
         fun load(c: Context) = prefs(c).run {
             Settings(getInt("clips", 5), getInt("shortest", 25), getInt("longest", 60),
                 getString("style", "blur")!!, getBoolean("title", true), getBoolean("small", false),
-                getBoolean("test", false), getString("place", "normal")!!, getBoolean("chip", true))
+                getBoolean("test", false), getString("place", "normal")!!)
         }
     }
 }

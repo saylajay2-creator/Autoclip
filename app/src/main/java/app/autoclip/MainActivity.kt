@@ -260,7 +260,6 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
             Column {
                 Switchy("Show the title on the video", null, set.title) { change(set.copy(title = it)) }
                 Switchy("Faster, smaller clips", "720p instead of 1080p", set.small) { change(set.copy(small = it)) }
-                Switchy("Use the phone's video chip", "Makes clips faster. Turn off if a clip looks broken", set.chip) { change(set.copy(chip = it)) }
                 Switchy("Quick test", "Only use the first 5 minutes", set.test) { change(set.copy(test = it)) }
             }
         }

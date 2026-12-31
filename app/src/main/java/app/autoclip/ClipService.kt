@@ -41,7 +41,7 @@ class ClipService : Service() {
                 .putExtra("name", video.name).putExtra("size", video.size)
                 .putExtra("clips", s.clips).putExtra("shortest", s.shortest).putExtra("longest", s.longest)
                 .putExtra("style", s.style).putExtra("title", s.title).putExtra("small", s.small).putExtra("test", s.test)
-                .putExtra("place", s.place).putExtra("chip", s.chip))
+                .putExtra("place", s.place))
 
         fun stop() {
             stopped = true
@@ -133,7 +133,6 @@ class ClipService : Service() {
                 .put("title", i.getBooleanExtra("title", true)).put("small", i.getBooleanExtra("small", false))
                 .put("minutes", if (i.getBooleanExtra("test", false)) 5 else 0)
                 .put("threads", 4).put("place", i.getStringExtra("place") ?: "normal")
-                .put("chip", i.getBooleanExtra("chip", true))
             val answer = Python.getInstance().getModule("clipper").callAttr("main", cfg.toString(), Listener(name).also { times.fill(0.0); step = 0; tick = 0L; charge = battery() }).toString()
             JSONObject(answer).also { report(i, it) }
         }
@@ -186,13 +185,11 @@ class ClipService : Service() {
         rows += "Listening" to f.optString("scan", "-")
         rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, " +
             if (i.getBooleanExtra("small", false)) "720p" else "1080p"
-        rows += "Video made by" to f.optString("maker", "-")
         rows += "Closed by phone" to Pending.closed(this).let { if (it == 0) "no" else "$it times, ${Pending.why(this)}" }
         rows += "Battery" to "$charge% to ${battery()}%"
         rows += "Phone" to "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
         rows += "Chip" to chip + if (f.optBoolean("quick")) " (fast version)" else " (older-chip version)"
         rows += "Memory" to "%.1f GB, %.1f GB free".format(memory.totalMem / 1e9, memory.availMem / 1e9)
-        if (f.has("chip")) rows += "Video chip" to f.optString("chip")
         rows += "App" to (packageManager.getPackageInfo(packageName, 0).versionName ?: "")
         Report.save(this, rows)
     }

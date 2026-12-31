@@ -694,36 +694,11 @@ def render(job, start, dur, fps, at, span, text, out):
                 "scale=%d:%d,eq=brightness=-0.12,setsar=1[bg];"
                 "[y]%sscale=%d:%d:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fg];"
                 "[bg][fg]overlay=(W-w)/2:(H-h)/2[v0]" % (slow, w // 4, h // 4, w, h, side, w, h))
-    before = ["-ss", "%.3f" % start, "-t", "%.3f" % dur]
-
-    def go(form, encoder):
-        ffmpeg(job, before + job.source() +
-               ["-filter_complex", base + ";[v0]ass=clip.ass:fontsdir=fonts,format=%s[v]" % form,
-                "-map", "[v]", "-map", "0:a:0"] + encoder +
-               ["-af", "loudnorm=I=-14:TP=-1.5", "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "160k",
-                "-movflags", "+faststart", out], 5, dur, at, span, text)
-    if job.chip:
-        try:
-            go("nv12", ["-c:v", "h264_mediacodec", "-b:v", "5M" if job.small else "10M", "-g", "60"])
-            if whole(job, out, dur):
-                job.info["maker"] = "the phone's video chip"
-                return
-        except Stop as e:
-            job.info["chip"] = str(e)[-300:]
-        job.chip = False        # it doesn't work on this phone: don't try again for the next clips
-    go("yuv420p", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
-    job.info["maker"] = "software"
-
-
-def whole(job, path, dur):
-    """The phone's own video chip is not always reliable: check that the clip can be read to its end."""
-    try:
-        got = job.run([job.ffprobe, "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
-                       "stream=nb_read_frames,duration", "-of", "json", path])
-        v = json.loads(got)["streams"][0]
-        return abs(float(v["duration"]) - dur) < 0.7 and int(v["nb_read_frames"]) > dur * 10
-    except (Stop, KeyError, IndexError, ValueError):
-        return False
+    ffmpeg(job, ["-ss", "%.3f" % start, "-t", "%.3f" % dur] + job.source() +
+           ["-filter_complex", base + ";[v0]ass=clip.ass:fontsdir=fonts,format=yuv420p[v]", "-map", "[v]", "-map", "0:a:0",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "160k",
+            "-movflags", "+faststart", out], 5, dur, at, span, text)
 
 
 def hear_again(job, c, total, wav, on_part):
