@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -75,7 +75,8 @@ jobs:
         with: { python-version: "3.12" }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.9" }
-      - run: |
+      - timeout-minutes: 20
+        run: |
           sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
           mkdir -p app/src/androidTest/assets out
           bash tests/make_talk.sh app/src/androidTest/assets/talk.mp4
