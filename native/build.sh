@@ -78,8 +78,9 @@ get ffmpeg FFmpeg/FFmpeg n7.1.1
     --pkg-config=pkg-config --pkg-config-flags=--static \
     --enable-gpl --enable-libx264 --enable-libass --enable-libfreetype --enable-libharfbuzz --enable-libfribidi --enable-libdav1d \
     --enable-pic --enable-small --disable-doc --disable-ffplay --disable-debug --disable-vulkan \
-    --disable-network --disable-jni --disable-mediacodec --disable-indevs --disable-outdevs \
-    --disable-encoders --enable-encoder=libx264,aac,pcm_s16le,wrapped_avframe,mjpeg,png \
+    --disable-network --enable-jni --enable-mediacodec --disable-indevs --disable-outdevs \
+    --disable-encoders --enable-encoder=libx264,h264_mediacodec,aac,pcm_s16le,wrapped_avframe,mjpeg,png \
+    --disable-decoder=h264_mediacodec,hevc_mediacodec,mpeg2_mediacodec,mpeg4_mediacodec,vp8_mediacodec,vp9_mediacodec,av1_mediacodec,aac_mediacodec,mp3_mediacodec,amrnb_mediacodec,amrwb_mediacodec \
     --disable-muxers --enable-muxer=mp4,mov,wav,null,image2 \
     --extra-ldflags="-Wl,-z,max-page-size=16384" --extra-libs="-lc++_static -lc++abi -lm" \
     || { tail -40 ffbuild/config.log; exit 1; }

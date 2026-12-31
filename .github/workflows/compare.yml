@@ -8,4 +8,4 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: bash tests/compare/run_titles.sh
+      - run: bash tests/compare/run.sh

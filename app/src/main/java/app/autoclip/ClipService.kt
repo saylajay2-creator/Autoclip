@@ -105,6 +105,7 @@ class ClipService : Service() {
 
     private fun clip(i: Intent): Status {
         Models.unpack(this)
+        Models.quickScan(this) { stopped }
         if (!Python.isStarted()) Python.start(AndroidPlatform(this))
         val uri = i.data ?: return Status.Failed("No video was chosen.")
         val name = i.getStringExtra("name") ?: "video"
@@ -177,10 +178,12 @@ class ClipService : Service() {
             "Total time" to Report.span(times.sum()),
             "Video length" to Report.span(length))
         steps.forEachIndexed { n, name -> rows += "${n + 1}. $name" to if (times[n] > 0) Report.span(times[n]) else "-" }
-        rows += "1-hour video" to (Report.hour(times, length, heard, f.optInt("checked"), made, wanted)
+        rows += "1-hour video" to (Report.hour(times, length, heard, f.optInt("checked"), made, wanted,
+            f.optString("scan") == "quick" || !File(Models.folder(this), "ggml-tiny.en-q5_1.bin").exists())
             ?.let { "about " + Report.span(it) } ?: if (made > 0) "can't tell, part was done earlier" else "-")
         rows += "Words heard" to f.optInt("words").toString()
         rows += "Moments" to "${f.optInt("checked")} checked, ${f.optInt("rated")} rated by AI"
+        rows += "Listening" to f.optString("scan", "-")
         rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, " +
             if (i.getBooleanExtra("small", false)) "720p" else "1080p"
         rows += "Video made by" to f.optString("maker", "-")
@@ -189,6 +192,7 @@ class ClipService : Service() {
         rows += "Phone" to "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
         rows += "Chip" to chip + if (f.optBoolean("quick")) " (fast version)" else " (older-chip version)"
         rows += "Memory" to "%.1f GB, %.1f GB free".format(memory.totalMem / 1e9, memory.availMem / 1e9)
+        if (f.has("chip")) rows += "Video chip" to f.optString("chip")
         rows += "App" to (packageManager.getPackageInfo(packageName, 0).versionName ?: "")
         Report.save(this, rows)
     }

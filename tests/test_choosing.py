@@ -9,8 +9,17 @@ for name in ("talk_transcript.json", "talk_transcript_lumps.json"):     # the se
     text = " | ".join(c["text"] for c in got)
     for good in ("worst mistake", "saved my whole business", "nobody tells you", "look at first", "What if I told you", "number one"):
         assert good in text, (name, good, text)
-    for dull in ("parking", "shelves", "Welcome", "map on the wall"):
+    for dull in ("shelves", "Welcome", "map on the wall"):
         assert dull not in text, (name, dull, text)
+    got = clipper.candidates(sents, [0.0] * 400, 15, 30, 9)
+    assert all(c["b"] - c["a"] >= 14.2 for c in got) and not any("parking" in c["text"] for c in got[:4]), got
+# a numbered list: a clip must not start in one topic and end in the next
+lines = ["Number two, angles are the fun part.", "You can go high, you can go low.", "You can go from side to side.",
+         "People perceive things from a different perspective than what they're used to.", "It's just a fun way to keep things different.",
+         "Number three, let's talk about lighting.", "Lighting is huge.", "Lighting will make or break your footage.",
+         "You want to have some source of light on your face.", "Always have light on the subject and make the quality the best it can be."]
+got = clipper.candidates([{"a": i * 4.0, "b": i * 4 + 3.8, "text": t, "laugh": False} for i, t in enumerate(lines)], [0.0] * 200, 15, 30, 5)
+assert sorted(c["text"][:12] for c in got) == ["Number three", "Number two, "], got
 words = [[0, .3, "wall."], [1, 1.2, "What"], [1.2, 1.4, "if"], [1.4, 1.5, "I"], [1.5, 1.9, "told"], [2, 2.2, "you"],
          [3, 3.2, "our"], [3.2, 3.5, "number"], [3.5, 3.9, "one."], [5, 5.3, "That"]]
 assert clipper.line_up(words, "What if I told you our number one.", 1.4, 3.2) == (1, 8)

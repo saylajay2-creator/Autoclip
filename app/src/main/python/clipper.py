@@ -222,11 +222,15 @@ def whisper(job, model, wav, extra, on_part=None):
 
 
 def rough_transcript(job, wav, total, loud):
+    # Long videos get the smaller, twice as fast model. Chosen clips are heard again with the best one anyway.
+    tiny = total > 20 * 60 and os.path.exists(job.model("ggml-tiny.en-q5_1.bin"))
+    model, name = ("ggml-tiny.en-q5_1.bin", "quick") if tiny else ("ggml-base.en-q5_1.bin", "rough")
+    job.info["scan"] = "quick" if tiny else "careful"
     pts = chunk_points(total, loud)
     segs, began, first = [], time.time(), None
     for i in range(len(pts) - 1):
         a, b = pts[i], pts[i + 1]
-        cache = os.path.join(job.work, "rough-%03d.json" % i)
+        cache = os.path.join(job.work, "%s-%03d.json" % (name, i))
         if not os.path.exists(cache):
             if first is None:
                 first = a
@@ -238,7 +242,7 @@ def rough_transcript(job, wav, total, loud):
             part(0.0)
             wavpart = os.path.join(job.work, "part.wav")
             ffmpeg(job, ["-ss", "%.3f" % a, "-t", "%.3f" % (b - a), "-i", wav, "-c", "copy", wavpart])
-            raw = whisper(job, job.model("ggml-base.en-q5_1.bin"), wavpart,
+            raw = whisper(job, job.model(model), wavpart,
                           ["-oj", "-mc", "0", "-bs", "1", "-bo", "1",
                            "--vad", "-vm", job.model("silero-vad.bin")], part)
             job.info["heard"] += b - a
@@ -323,6 +327,14 @@ EMOTION = re.compile(
 OPENER = re.compile(
     r"\b(let me tell you|here's|here is|what if|do you know|did you know|have you ever|imagine|"
     r"the (?:secret|truth|reason|worst|best|biggest)|nobody|no one|i (?:quit|lost|almost|never))\b", re.I)
+TOPIC = re.compile(
+    r"^(?:okay,? |ok,? |alright,? |all right,? |so,? |and |now,? )*(?:"
+    r"(?:tip |step |rule |lesson |reason |mistake |thing )?number (?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b|"
+    r"(?:tip|step|rule|lesson|reason|mistake) (?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b|"
+    r"(?:first|second|third|fourth|fifth|last|next)(?:ly| of all| up| off)?,|"
+    r"(?:the|my|our) (?:first|second|third|fourth|fifth|next|last|final) (?:one|thing|tip|step|rule|reason|mistake|question)\b|"
+    r"(?:let's|let us) (?:talk about|move on|get into)|moving on|(?:another|one more) (?:thing|tip|reason|mistake)\b|"
+    r"next question|finally,)", re.I)
 PLUG = re.compile(
     r"\b(subscribe|sponsor\w*|link in the|promo code|welcome back|welcome to|thank you for (?:listening|watching)|"
     r"thanks for (?:listening|watching)|see you next|next (?:week|episode)|goodbye|check the notes)\b", re.I)
@@ -349,7 +361,8 @@ def value(sents, marks):
         top = max(top, v)
         low = max(low, top - v)
     v -= 4.0 * low              # a dull stretch in the middle means these are two separate moments
-    v += 2.0 if OPENER.search(first) else 0.0
+    v += 4.5 if TOPIC.search(first) else 2.0 if OPENER.search(first) else 0.0
+    v -= 8.0 * sum(bool(TOPIC.search(s["text"])) for s in sents[1:])      # never run into the next topic
     v += 0.5 * min(2.0, marks[0])
     v -= 1.5 if WEAK_START.match(first) else 0.0
     v += min(1.0, marks[-1]) if re.search(r"[.?!][\"']?$", last) else -1.0
@@ -364,14 +377,18 @@ def overlaps(x, y):
 def candidates(sents, exc, lo, hi, limit):
     marks = [interest(s, exc) for s in sents]
     found = []
-    for i in range(len(sents)):
-        for j in range(i, len(sents)):
-            d = sents[j]["b"] - sents[i]["a"]
-            if d > hi:
-                break
-            if d >= lo * 0.85:      # better a bit short than a dull extra sentence
-                found.append({"a": sents[i]["a"], "b": sents[j]["b"], "i": i, "j": j,
-                              "score": value(sents[i:j + 1], marks[i:j + 1]) - (1.0 if d < lo else 0.0)})
+    # a little breathing room is added around the words later, so this comes out at least as long as asked
+    for least in (lo - 0.7, lo * 0.7):
+        for i in range(len(sents)):
+            for j in range(i, len(sents)):
+                d = sents[j]["b"] - sents[i]["a"]
+                if d > hi - 0.7:
+                    break
+                if d >= least:
+                    found.append({"a": sents[i]["a"], "b": sents[j]["b"], "i": i, "j": j,
+                                  "score": value(sents[i:j + 1], marks[i:j + 1])})
+        if found:
+            break       # shorter ones only if the video has nothing long enough
     found.sort(key=lambda c: -c["score"])
     picked = []
     for c in found:
@@ -391,7 +408,7 @@ class LocalAI:
         self.log = open(os.path.join(job.work, "ai.log"), "wb")
         self.proc = subprocess.Popen(
             [job.ai(job.llama), "-m", job.model("qwen2.5-1.5b-instruct-q4_k_m.gguf"), "-c", "3072", "-np", "1",
-             "-t", str(job.threads), "-rea", "off", "--host", "127.0.0.1", "--port", str(PORT)],
+             "-t", str(job.threads), "--host", "127.0.0.1", "--port", str(PORT)],
             stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, cwd=job.work)
         job.proc = self.proc
         for _ in range(180):
@@ -624,7 +641,10 @@ def group_words(words):
     return groups
 
 
-def make_ass(path, words, title, dur):
+PLACES = {"low": 1660, "normal": 1480, "high": 1190}
+
+
+def make_ass(path, words, title, dur, place="normal"):
     head = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -654,7 +674,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             text = " ".join(
                 ("{\\c&H00E5FF&\\fscx108\\fscy108}%s{\\r}" if i == j else "%s") % ass_text(plain(x[2]).upper())
                 for j, x in enumerate(g))
-            lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,{\\pos(540,1480)}%s" % (ass_time(begin), ass_time(stop), text))
+            lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,{\\pos(540,%d)}%s" % (
+                ass_time(begin), ass_time(stop), PLACES.get(place, 1480), text))
     with open(path, "w", encoding="utf-8") as f:
         f.write(head + "\n".join(lines) + "\n")
 
@@ -662,21 +683,77 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # ---------------------------------------------------------------- video
 def render(job, start, dur, fps, at, span, text, out):
     w, h = (720, 1280) if job.small else (1080, 1920)
+    slow = "fps=30," if fps > 31 else ""        # first, so that dropped frames cost nothing
     if job.style == "center":
-        base = ("[0:v:0]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1[v0]" % (w, h, w, h))
+        # cut first, then resize: far fewer pixels to work on
+        base = ("[0:v:0]%scrop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d,setsar=1[v0]" % (slow, w, h))
     else:
         side = "crop='min(iw,ih*4/3)':ih," if job.style == "blur" else ""
-        base = ("[0:v:0]split[x][y];"
-                "[x]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,boxblur=8:2,"
+        base = ("[0:v:0]%ssplit[x][y];"
+                "[x]crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d,boxblur=8:2,"
                 "scale=%d:%d,eq=brightness=-0.12,setsar=1[bg];"
                 "[y]%sscale=%d:%d:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fg];"
-                "[bg][fg]overlay=(W-w)/2:(H-h)/2[v0]" % (w // 4, h // 4, w // 4, h // 4, w, h, side, w, h))
-    graph = base + ";[v0]%sass=clip.ass:fontsdir=fonts,format=yuv420p[v]" % ("fps=30," if fps > 31 else "")
-    ffmpeg(job, ["-ss", "%.3f" % start, "-t", "%.3f" % dur] + job.source() +
-           ["-filter_complex", graph, "-map", "[v]", "-map", "0:a:0",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-            "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "160k",
-            "-movflags", "+faststart", out], 5, dur, at, span, text)
+                "[bg][fg]overlay=(W-w)/2:(H-h)/2[v0]" % (slow, w // 4, h // 4, w, h, side, w, h))
+    before = ["-ss", "%.3f" % start, "-t", "%.3f" % dur]
+
+    def go(form, encoder):
+        ffmpeg(job, before + job.source() +
+               ["-filter_complex", base + ";[v0]ass=clip.ass:fontsdir=fonts,format=%s[v]" % form,
+                "-map", "[v]", "-map", "0:a:0"] + encoder +
+               ["-af", "loudnorm=I=-14:TP=-1.5", "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "160k",
+                "-movflags", "+faststart", out], 5, dur, at, span, text)
+    if job.chip:
+        try:
+            go("nv12", ["-c:v", "h264_mediacodec", "-b:v", "5M" if job.small else "10M", "-g", "60"])
+            if whole(job, out, dur):
+                job.info["maker"] = "the phone's video chip"
+                return
+        except Stop as e:
+            job.info["chip"] = str(e)[-300:]
+        job.chip = False        # it doesn't work on this phone: don't try again for the next clips
+    go("yuv420p", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
+    job.info["maker"] = "software"
+
+
+def whole(job, path, dur):
+    """The phone's own video chip is not always reliable: check that the clip can be read to its end."""
+    try:
+        got = job.run([job.ffprobe, "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+                       "stream=nb_read_frames,duration", "-of", "json", path])
+        v = json.loads(got)["streams"][0]
+        return abs(float(v["duration"]) - dur) < 0.7 and int(v["nb_read_frames"]) > dur * 10
+    except (Stop, KeyError, IndexError, ValueError):
+        return False
+
+
+def hear_again(job, c, total, wav, on_part):
+    """The exact words of a chosen clip, and where it should start and end."""
+    wide = max(0.0, c["a"] - 2.5)
+    path = os.path.join(job.work, "words-%s.json" % key("%.2f %.2f" % (c["a"], c["b"])))
+    if not os.path.exists(path):
+        # listen with the better model, a little wider than the clip
+        part = os.path.join(job.work, "clip.wav")
+        ffmpeg(job, ["-ss", "%.3f" % wide, "-t", "%.3f" % (min(total, c["b"] + 2.5) - wide),
+                     "-i", wav, "-c", "copy", part])
+        save_json(path, words_from(whisper(job, job.model("ggml-small.en-q5_1.bin"), part, ["-ojf"], on_part)))
+        os.remove(part)
+    words = load_json(path)
+    exact = line_up(words, c["text"], c["a"] - wide, c["b"] - wide)
+    if exact:
+        first, last = exact
+        before = words[first - 1][1] if first else 0.0
+        after = words[last + 1][0] if last + 1 < len(words) else words[last][1] + 0.6
+        begin = max(words[first][0] - 0.2, min(before, words[first][0]))
+        finish = max(words[last][1] + 0.05, min(words[last][1] + 0.6, after - 0.05))
+        words = words[first:last + 1]
+    else:
+        begin, finish = max(0.0, c["a"] - wide - 0.25), c["b"] - wide + 0.5
+        words = [w for w in words if w[0] >= begin and w[1] <= finish + 0.2]
+    c["start"] = wide + begin
+    c["dur"] = min(total - c["start"], finish - begin)
+    c["words"] = [[max(0.0, w[0] - begin), w[1] - begin, w[2]] for w in words]
+    if len(words) > 8:
+        c["text"] = " ".join(w[2] for w in words)       # better words for the title too
 
 
 def make(job):
@@ -703,7 +780,7 @@ def make(job):
     if not sents:
         raise Stop("I couldn't hear clear English speech in this video, so there was nothing to clip.")
 
-    cands = candidates(sents, excitement(loud), job.shortest, job.longest, job.clips * 3)
+    cands = candidates(sents, excitement(loud), job.shortest, job.longest, max(job.clips + 2, job.clips * 2))
     job.info["checked"] = len(cands)
     if not cands:
         raise Stop("No part had enough talking for clips this long. Try a shorter clip length.")
@@ -712,12 +789,20 @@ def make(job):
     try:
         rate(job, cands, ai)
         job.info["rated"] = sum(c["ai"] is not None for c in cands)
-        chosen = cands[:job.clips]
-        for i, c in enumerate(chosen):
-            job.progress(4, i / len(chosen), "", True)
-            c.update(write_copy(job, c, ai))
     finally:
         ai.close()          # frees memory before the bigger speech model loads
+        job.proc = None
+    chosen = cands[:job.clips]
+    for i, c in enumerate(chosen):
+        hear_again(job, c, total, wav, lambda f: job.progress(4, 0.7 * (i + f) / len(chosen), "listening again to the chosen clips"))
+    job.progress(4, 0.7, "", True)
+    ai = LocalAI(job)
+    try:
+        for i, c in enumerate(chosen):
+            job.progress(4, 0.7 + 0.3 * i / len(chosen), "", True)
+            c.update(write_copy(job, c, ai))
+    finally:
+        ai.close()
         job.proc = None
 
     donepath = os.path.join(job.work, "done.json")
@@ -730,39 +815,13 @@ def make(job):
         title = plain(str(c["title"])).strip("\"' .")
         if len(title) > 70:
             title = title[:70].rsplit(" ", 1)[0]
-        cid = key("%.2f %.2f" % (c["a"], c["b"]))
-        tag = key("%s %s %s %s %s" % (cid, job.style, job.small, job.title, title))
+        tag = key("%.2f %.2f %s %s %s %s %s" % (c["a"], c["b"], job.style, job.small, job.title, job.place, title))
         if tag not in done:
-            # listen again with the better model, a little wider than the clip
-            wide = max(0.0, c["a"] - 2.5)
-            words_path = os.path.join(job.work, "words-%s.json" % cid)
-            if not os.path.exists(words_path):
-                part = os.path.join(job.work, "clip.wav")
-                ffmpeg(job, ["-ss", "%.3f" % wide, "-t", "%.3f" % (min(total, c["b"] + 2.5) - wide),
-                             "-i", wav, "-c", "copy", part])
-                raw = whisper(job, job.model("ggml-small.en-q5_1.bin"), part, ["-ojf"],
-                              lambda f: job.progress(5, (i + 0.4 * f) / n, text))
-                save_json(words_path, words_from(raw))
-                os.remove(part)
-            words = load_json(words_path)
-            exact = line_up(words, c["text"], c["a"] - wide, c["b"] - wide)
-            if exact:
-                first, last = exact
-                before = words[first - 1][1] if first else 0.0
-                after = words[last + 1][0] if last + 1 < len(words) else words[last][1] + 0.6
-                begin = max(words[first][0] - 0.2, min(before, words[first][0]))
-                finish = max(words[last][1] + 0.05, min(words[last][1] + 0.6, after - 0.05))
-                words = words[first:last + 1]
-            else:
-                begin, finish = max(0.0, c["a"] - wide - 0.25), c["b"] - wide + 0.5
-                words = [w for w in words if w[0] >= begin and w[1] <= finish + 0.2]
-            start = wide + begin
-            dur = min(total - start, finish - begin)
-            words = [[max(0.0, w[0] - begin), w[1] - begin, w[2]] for w in words]
-            make_ass(os.path.join(job.work, "clip.ass"), words, title if job.title else "", dur)
+            start, dur = c["start"], c["dur"]
+            make_ass(os.path.join(job.work, "clip.ass"), c["words"], title if job.title else "", dur, job.place)
             safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
             out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
-            render(job, start, dur, fps, (i + 0.4) / n, 0.6 / n, text, out)
+            render(job, start, dur, fps, i / n, 1.0 / n, text, out)
             tags = [re.sub(r"\W+", "", str(t)) for t in c.get("hashtags") or []]
             info = {"title": title, "caption": str(c.get("caption", "")),
                     "hashtags": " ".join("#" + t for t in tags if t),

@@ -130,9 +130,10 @@ object Report {
     }
 
     /** Listening grows with the video. The rest depends on how many clips are made. */
-    fun hour(times: DoubleArray, length: Double, heard: Double, checked: Int, made: Int, wanted: Int): Double? {
+    fun hour(times: DoubleArray, length: Double, heard: Double, checked: Int, made: Int, wanted: Int, quick: Boolean): Double? {
         if (length < 60 || heard < length * 0.9 || checked < 1 || made < 1) return null
-        return (times[0] + times[1]) * 3600 / length + times[2] * maxOf(1.0, wanted * 3.0 / checked) +
+        val listen = if (quick || length > 1200) times[1] else times[1] * 0.55      // an hour gets the quick scan
+        return (times[0] + listen) * 3600 / length + times[2] * maxOf(1.0, wanted * 2.0 / checked) +
             (times[3] + times[4]) * maxOf(1.0, wanted.toDouble() / made)
     }
 }
@@ -177,6 +178,14 @@ object Models {
         Model("qwen2.5-1.5b-instruct-q4_k_m.gguf",
             "$HF/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf", 1000),
     )
+    private val quick = Model("ggml-tiny.en-q5_1.bin", "$HF/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin", 28)
+
+    /** A small extra (32 MB) that makes long videos much quicker. Without internet the app works as before. */
+    fun quickScan(c: Context, stopped: () -> Boolean) {
+        val target = File(folder(c), quick.name)
+        if (!target.exists()) try { fetch(quick, target, stopped, 1) { } } catch (_: IOException) { }
+    }
+
     const val TOTAL = 1_370_000_000L
 
     fun folder(c: Context) = File(c.filesDir, "models").apply { mkdirs() }
@@ -208,7 +217,7 @@ object Models {
         }
     }
 
-    private fun fetch(m: Model, target: File, stopped: () -> Boolean, progress: (Long) -> Unit) {
+    private fun fetch(m: Model, target: File, stopped: () -> Boolean, most: Int = 6, progress: (Long) -> Unit) {
         val part = File(target.path + ".part")
         var tries = 0
         while (true) {
@@ -246,7 +255,7 @@ object Models {
                 part.renameTo(target)
                 return
             } catch (e: IOException) {
-                if (++tries >= 6) throw IOException("The download stopped. Check your internet and tap Download again; " +
+                if (++tries >= most) throw IOException("The download stopped. Check your internet and tap Download again; " +
                     "it continues where it stopped. (${e.message})")
                 Thread.sleep(2000L * tries)
             }

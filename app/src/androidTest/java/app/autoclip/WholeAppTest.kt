@@ -37,6 +37,28 @@ class WholeAppTest {
         o.click()
     }
 
+    /** Starts a job and ends in the middle of it, which kills the app, as some phones do. */
+    @Test fun leavesInTheMiddle() {
+        val uri = add("Second talk.mp4")
+        open(uri)
+        Thread.sleep(2500)
+        tap("Make clips")
+        val end = System.currentTimeMillis() + 120_000
+        while ((Work.status.value as? Status.Working)?.step != 2 && System.currentTimeMillis() < end) Thread.sleep(100)
+        Thread.sleep(3000)
+        assertTrue(Work.busy)
+    }
+
+    private fun add(name: String): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        }
+        val uri = app.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
+        app.contentResolver.openOutputStream(uri)!!.use { o -> inst.context.assets.open("talk.mp4").use { it.copyTo(o) } }
+        return uri
+    }
+
     @Test fun makesClips() {
         open(null)
         shot("1-first-start")
@@ -53,17 +75,11 @@ class WholeAppTest {
             }
         }
         shot("3-ready")
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "Test talk.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-        }
-        val uri = app.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
-        app.contentResolver.openOutputStream(uri)!!.use { o ->
-            inst.context.assets.open("talk.mp4").use { it.copyTo(o) }
-        }
+        val uri = add("Test talk.mp4")
         open(uri)
         Thread.sleep(2500)
         tap("3")
+        tap("15-30 s")
         shot("4-chosen")
         tap("Make clips")
         val seen = mutableSetOf<Int>()
@@ -88,6 +104,7 @@ class WholeAppTest {
         assertTrue(Report.rows.value.any { it.first == "1-hour video" && it.second.startsWith("about") })
         Report.rows.value.forEach { log.append("${it.first}: ${it.second}\n") }
         assertTrue(Clips.all.value.isNotEmpty())
+        assertTrue("too short", Clips.all.value.all { it.duration > 14.5 && it.duration < 31 })
         Clips.all.value.forEachIndexed { n, c ->
             log.append("\n${c.start} ${c.duration}\n${c.title}\n${c.post}\n")
             app.contentResolver.openInputStream(Uri.parse(c.uri))!!.use { i -> File(out, "clip$n.mp4").outputStream().use { i.copyTo(it) } }

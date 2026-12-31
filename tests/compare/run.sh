@@ -7,10 +7,7 @@ O="-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF
 git clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w
 sed -i 's/vctx->n_threads = params.n_threads;/vctx->n_threads = 1;/' w/src/whisper.cpp
 cmake -S w -B wb $O -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF > /dev/null; ninja -C wb whisper-cli parakeet-cli | tail -1
-git init -q l; git -C l fetch -q --depth 1 https://github.com/ggml-org/llama.cpp c5d32a1369bd50305e1371f745d0068dea36de29; git -C l checkout -q FETCH_HEAD
-cmake -S l -B lb $O -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_APP=OFF > /dev/null; ninja -C lb llama-server | tail -1
 for m in tiny.en-q5_1 base.en-q5_1 small.en-q5_1; do curl -sfL -o $m.bin $HF/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin; done
-for q in q4_0 q4_k q8_0; do curl -sfL -o parakeet-$q.bin $HF/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-$q.bin; done
 bash $R/tests/make_talk.sh $W/talk.mp4 $W/said.txt
 ffmpeg -v error -y -i talk.mp4 -ac 1 -ar 16000 clean.wav
 # the same talk with music-like chords and noise behind it
