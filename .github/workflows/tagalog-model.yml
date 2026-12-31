@@ -1,0 +1,31 @@
+name: Prepare the Tagalog model
+on:
+  push:
+    branches: ["models/**"]
+permissions: { contents: write }
+jobs:
+  convert:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu; pip install -q transformers safetensors huggingface_hub numpy
+          git clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w
+          git clone -q --depth 1 https://github.com/openai/whisper oai
+          cmake -S w -B wb -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF > /dev/null; cmake --build wb -j4 --target whisper-quantize | tail -1
+          python - <<'PY'
+          import json
+          from huggingface_hub import snapshot_download
+          from transformers import WhisperForConditionalGeneration
+          snapshot_download("arun100/whisper-base-tl-1", local_dir="m", ignore_patterns=["runs/*"])
+          snapshot_download("openai/whisper-base", local_dir="tok", allow_patterns=["vocab.json", "added_tokens.json"])
+          WhisperForConditionalGeneration.from_pretrained("m").float().save_pretrained("m")
+          c = json.load(open("m/config.json")); c["max_length"] = c.get("max_length") or 448; json.dump(c, open("m/config.json", "w"))
+          PY
+          cp -n tok/*.json m/ || true
+          mkdir g; python w/models/convert-h5-to-ggml.py m oai g > /dev/null
+          wb/bin/whisper-quantize g/ggml-model.bin ggml-base-tl-q5_1.bin q5_1 | tail -1
+          ls -la ggml-base-tl-q5_1.bin; sha256sum ggml-base-tl-q5_1.bin
+          gh release create tagalog-models ggml-base-tl-q5_1.bin -R "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
+            --title "Tagalog model for the app" --notes "Not the app itself. This is [arun100/whisper-base-tl-1](https://huggingface.co/arun100/whisper-base-tl-1) (Apache 2.0), a Whisper Base trained on Tagalog, converted for whisper.cpp and made smaller (q5_1). The app downloads it when you choose Tagalog."

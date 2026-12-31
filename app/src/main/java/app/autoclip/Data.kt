@@ -28,19 +28,20 @@ class App : Application() {
 data class Settings(
     val clips: Int = 5, val shortest: Int = 25, val longest: Int = 60, val style: String = "blur",
     val title: Boolean = true, val small: Boolean = false, val test: Boolean = false,
-    val place: String = "normal",
+    val place: String = "normal", val lang: String = "en", val look: String = "marker", val letters: String = "medium",
 ) {
     fun save(c: Context) = prefs(c).edit().putInt("clips", clips).putInt("shortest", shortest)
         .putInt("longest", longest).putString("style", style).putBoolean("title", title)
         .putBoolean("small", small).putBoolean("test", test)
-        .putString("place", place).apply()
+        .putString("place", place).putString("lang", lang).putString("look", look).putString("letters", letters).apply()
 
     companion object {
         private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
         fun load(c: Context) = prefs(c).run {
             Settings(getInt("clips", 5), getInt("shortest", 25), getInt("longest", 60),
                 getString("style", "blur")!!, getBoolean("title", true), getBoolean("small", false),
-                getBoolean("test", false), getString("place", "normal")!!)
+                getBoolean("test", false), getString("place", "normal")!!,
+                getString("lang", "en")!!, getString("look", "marker")!!, getString("letters", "medium")!!)
         }
     }
 }
@@ -186,7 +187,17 @@ object Models {
         if (!target.exists()) try { fetch(quick, target, stopped, 1) { } } catch (_: IOException) { }
     }
 
+    /** Tagalog and Taglish: a quick model trained on Filipino speech, and the big Whisper for the final words. */
+    private const val OWN = "https://github.com/saylajay2-creator/Autoclip/releases/download/tagalog-models"
+    private val tagalog = listOf(
+        Model("ggml-base-tl-q5_1.bin", "$OWN/ggml-base-tl-q5_1.bin", 50),
+        Model("ggml-large-v3-turbo-q5_0.bin", "$HF/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", 540),
+    )
+
     const val TOTAL = 1_370_000_000L
+    const val TAGALOG = 635_000_000L
+    fun size(lang: String) = if (lang == "tl") TAGALOG else TOTAL
+    fun ready(c: Context, lang: String) = lang != "tl" || tagalog.all { File(folder(c), it.name).exists() }
 
     fun folder(c: Context) = File(c.filesDir, "models").apply { mkdirs() }
     fun ready(c: Context) = list.all { File(folder(c), it.name).exists() }
@@ -195,6 +206,7 @@ object Models {
     fun unpack(c: Context) {
         val fonts = File(c.filesDir, "fonts").apply { mkdirs() }
         for ((asset, target) in listOf("Anton-Regular.ttf" to File(fonts, "Anton-Regular.ttf"),
+            "Poppins-Bold.ttf" to File(fonts, "Poppins-Bold.ttf"),
             "silero-vad.bin" to File(folder(c), "silero-vad.bin"))) {
             if (target.exists()) continue
             val tmp = File(target.path + ".part")
@@ -203,17 +215,19 @@ object Models {
         }
     }
 
-    fun download(c: Context, stopped: () -> Boolean, progress: (Long, Long) -> Unit) {
+    fun download(c: Context, lang: String, stopped: () -> Boolean, progress: (Long, Long) -> Unit) {
         val dir = folder(c)
-        val have = dir.listFiles().orEmpty().sumOf { it.length() }
-        if (dir.usableSpace < TOTAL - have + 1_500_000_000L)
-            throw IOException("Not enough free storage. Free up about 3 GB and try again.")
+        val list = if (lang == "tl") tagalog else list
+        val total = size(lang)
+        val have = list.sumOf { File(dir, it.name).length() + File(dir, it.name + ".part").length() }
+        if (dir.usableSpace < total - have + 1_500_000_000L)
+            throw IOException("Not enough free storage. Free up about ${if (lang == "tl") 2 else 3} GB and try again.")
         var before = 0L
         for (m in list) {
             val target = File(dir, m.name)
-            if (!target.exists()) fetch(m, target, stopped) { progress(before + it, TOTAL) }
+            if (!target.exists()) fetch(m, target, stopped) { progress(before + it, total) }
             before += target.length()
-            progress(before, TOTAL)
+            progress(before, total)
         }
     }
 

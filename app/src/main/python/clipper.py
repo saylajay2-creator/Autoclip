@@ -208,7 +208,8 @@ def whisper(job, model, wav, extra, on_part=None):
         m = re.search(r"progress\s*=\s*(\d+)%", x)
         if m and on_part:
             on_part(int(m.group(1)) / 100.0)
-    args = ["-m", model, "-f", wav, "-t", str(job.threads), "-of", out, "-np", "-pp"] + extra
+    args = ["-m", model, "-f", wav, "-t", str(job.threads), "-of", out, "-np", "-pp",
+            "-l", job.lang] + extra
     try:
         job.run([job.ai(job.whisper)] + args, on_line=line)
     except WrongChip:
@@ -221,11 +222,20 @@ def whisper(job, model, wav, extra, on_part=None):
     return data.get("transcription", [])
 
 
-def rough_transcript(job, wav, total, loud):
+def english_scan(job, total):
     # Long videos get the smaller, twice as fast model. Chosen clips are heard again with the best one anyway.
-    tiny = total > 20 * 60 and os.path.exists(job.model("ggml-tiny.en-q5_1.bin"))
-    model, name = ("ggml-tiny.en-q5_1.bin", "quick") if tiny else ("ggml-base.en-q5_1.bin", "rough")
-    job.info["scan"] = "quick" if tiny else "careful"
+    if total > 20 * 60 and os.path.exists(job.model("ggml-tiny.en-q5_1.bin")):
+        return True, "ggml-tiny.en-q5_1.bin", "quick"
+    return False, "ggml-base.en-q5_1.bin", "rough"
+
+
+def rough_transcript(job, wav, total, loud):
+    if job.lang == "tl":
+        model, name = "ggml-base-tl-q5_1.bin", "tl"
+        job.info["scan"] = "Tagalog"
+    else:
+        tiny, model, name = english_scan(job, total)
+        job.info["scan"] = "quick" if tiny else "careful"
     pts = chunk_points(total, loud)
     segs, began, first = [], time.time(), None
     for i in range(len(pts) - 1):
@@ -261,10 +271,13 @@ HOOKS = re.compile(
     r"worst|best|biggest|first time|imagine|the reason|here's (?:why|how|the)|"
     r"what if|why|how to|turns out|suddenly|realized?|changed my life|"
     r"million|billion|thousand|money|love|hate|afraid|scared|died|quit|fired|"
-    r"wrong|impossible|honestly|story|problem|lesson|advice)\b", re.I)
-REACT = re.compile(r"\b(oh my god|omg|wow|what\?|no way|let's go|haha\w*|holy)\b", re.I)
+    r"wrong|impossible|honestly|story|problem|lesson|advice|"
+    r"sikreto|totoo|katotohanan|pagkakamali|grabe|bakit|paano|akala ko|hindi ko (?:akalain|makakalimutan|alam)|"
+    r"kahit (?:isa|isang|sino|ano)|bigla(?:ng)?|unang beses|pera|ipon|utang|milyon|libo|takot|mahal|galit|"
+    r"problema|aral|payo|kuwento|kwento|nag-?resign|imposible|pinaka\w+)\b", re.I)
+REACT = re.compile(r"\b(oh my god|naku|hala|grabe|susmaryosep|ay nako|diyos ko|ano raw|omg|wow|what\?|no way|let's go|haha\w*|holy)\b", re.I)
 LAUGH = re.compile(r"laugh|chuckl|applause|cheer", re.I)
-WEAK_START = re.compile(r"^(and|but|so|because|or|also|which|then|he|she|they|it|that|those|um|uh)\b", re.I)
+WEAK_START = re.compile(r"^(and|at|pero|kaya|kasi|tapos|saka|tsaka|siya|sila|yun|yon|iyon|nito|nun|but|so|because|or|also|which|then|he|she|they|it|that|those|um|uh)\b", re.I)
 
 
 def split_up(segs):
@@ -280,6 +293,28 @@ def split_up(segs):
             size -= len(p)
             yield a, end, p
             a = end
+
+
+def split_quiet(segs, loud):
+    """The Tagalog model writes no full stops. Break its long lines where the speaker pauses."""
+    for a, b, text in segs:
+        words, cuts = text.split(), []
+        lo, hi = int(a / STEP), int(b / STEP)
+        part = sorted(loud[lo:hi + 1]) or [0.0]
+        usual, last = part[len(part) // 2], a
+        for i in range(lo + 1, hi):
+            t = (i + 0.5) * STEP
+            dip = loud[i] <= min(loud[i - 1:i + 2]) and loud[i] < usual - 7
+            if t - last > 2.5 and b - t > 2.0 and (dip or t - last > 11):
+                cuts.append(t)
+                last = t
+        done = 0
+        for t0, t1 in zip([a] + cuts, cuts + [b]):
+            upto = round(len(words) * (t1 - a) / max(0.1, b - a))
+            piece = " ".join(words[done:upto])
+            done = upto
+            if piece:
+                yield t0, t1, piece if piece[-1] in ".?!" else piece + "."
 
 
 def to_sentences(segs):
@@ -323,10 +358,14 @@ def excitement(loud):
 EMOTION = re.compile(
     r"\b(cried|cry|crying|laughed|scream\w*|sad|happy|proud|angry|alone|saved|lost|won|broke|failed|fail|"
     r"best|worst|only|always|not (?:one|a single)|everything|nothing|dream|dreams|kill\w*|"
-    r"friend|friends|mother|father|mom|dad|years old|speechless|could not|couldn't|promise)\b", re.I)
+    r"friend|friends|mother|father|mom|dad|years old|speechless|could not|couldn't|promise|"
+    r"umiyak|umiiyak|iyak|masaya|malungkot|namatay|nawala|naligtas|nagligtas|nanay|tatay|mama|papa|lola|lolo|"
+    r"kaibigan|pamilya|mag-isa|nag-iisa|pangarap|sayang|pangako|nagulat|natawa|nasaktan|nahiya)\b", re.I)
 OPENER = re.compile(
     r"\b(let me tell you|here's|here is|what if|do you know|did you know|have you ever|imagine|"
-    r"the (?:secret|truth|reason|worst|best|biggest)|nobody|no one|i (?:quit|lost|almost|never))\b", re.I)
+    r"the (?:secret|truth|reason|worst|best|biggest)|nobody|no one|i (?:quit|lost|almost|never)|"
+    r"alam (?:mo|niyo|nyo|ninyo) ba|hindi ko (?:akalain|makakalimutan)|(?:yung|ang) (?:sikreto|totoo|pinaka\w+)|"
+    r"akala ko|paano kung|bakit|may kuwento|may kwento)\b", re.I)
 TOPIC = re.compile(
     r"^(?:okay,? |ok,? |alright,? |all right,? |so,? |and |now,? )*(?:"
     r"(?:tip |step |rule |lesson |reason |mistake |thing )?number (?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b|"
@@ -334,10 +373,12 @@ TOPIC = re.compile(
     r"(?:first|second|third|fourth|fifth|last|next)(?:ly| of all| up| off)?,|"
     r"(?:the|my|our) (?:first|second|third|fourth|fifth|next|last|final) (?:one|thing|tip|step|rule|reason|mistake|question)\b|"
     r"(?:let's|let us) (?:talk about|move on|get into)|moving on|(?:another|one more) (?:thing|tip|reason|mistake)\b|"
-    r"next question|finally,)", re.I)
+    r"next question|finally,|(?:pang)?una,|una sa lahat|pangalawa|pangatlo|pang-?apat|panglima|"
+    r"susunod(?: na)?\b|(?:tip|hakbang) (?:na )?(?:una|pangalawa|pangatlo)|isa pa,|ang (?:huli|susunod))", re.I)
 PLUG = re.compile(
     r"\b(subscribe|sponsor\w*|link in the|promo code|welcome back|welcome to|thank you for (?:listening|watching)|"
-    r"thanks for (?:listening|watching)|see you next|next (?:week|episode)|goodbye|check the notes)\b", re.I)
+    r"thanks for (?:listening|watching)|see you next|next (?:week|episode)|goodbye|check the notes|"
+    r"mag-?subscribe|i-?like|i-?follow|i-?share|salamat sa (?:panonood|pakikinig)|code ko|link sa|sponsored)\b", re.I)
 
 
 def interest(s, exc):
@@ -516,9 +557,10 @@ def rate(job, cands, ai):
         c["ai"] = memo.get(k)
     top = max(c["score"] for c in cands)
     low = min(c["score"] for c in cands)
+    share = 0.3 if job.lang == "tl" else 0.5      # the small AI follows Tagalog less well
     for c in cands:
         base = (c["score"] - low) / (top - low) if top > low else 1.0
-        c["final"] = base if c["ai"] is None else 0.5 * base + 0.5 * (c["ai"] / 10.0)
+        c["final"] = base if c["ai"] is None else (1 - share) * base + share * (c["ai"] / 10.0)
     cands.sort(key=lambda c: -c["final"])
 
 
@@ -529,10 +571,61 @@ def fallback_copy(text):
     return {"title": title, "caption": title, "hashtags": ["shorts", "clips", "fyp"]}
 
 
+PICK = {"type": "object", "required": ["best", "hashtags"],
+        "properties": {"best": {"type": "integer", "minimum": 1, "maximum": 4},
+                       "hashtags": {"type": "array", "minItems": 3, "maxItems": 5,
+                                    "items": {"type": "string", "maxLength": 20}}}}
+
+
+def strong_lines(text):
+    """Short lines out of the clip that could be its title, the strongest first."""
+    lines = []
+    for s in re.split(r"(?<=[.?!])\s+", text):
+        n = len(s.split())
+        if n > 11:
+            bits, cur = re.split(r",\s+", s), ""
+            for b in bits:
+                if cur and len((cur + " " + b).split()) > 11:
+                    lines.append(cur)
+                    cur = b
+                else:
+                    cur = cur + ", " + b if cur else b
+            lines.append(cur)
+        else:
+            lines.append(s)
+    lines = [re.sub(r"^(?:at|tapos|kaya|kasi|so|and|okay guys|okay),?\s+", "", x, flags=re.I).strip(" ,.") for x in lines]
+    good = [x for x in lines if 3 <= len(x.split()) <= 11 and not PLUG.search(x)]
+    worth = {x: 1.5 * len(HOOKS.findall(x)) + len(EMOTION.findall(x)) + 1.5 * bool(OPENER.search(x))
+             + ("?" in x) - 0.3 * abs(len(x.split()) - 6) for x in good}
+    good = sorted(dict.fromkeys(good), key=lambda x: -worth[x])[:4]
+    return good or [" ".join(text.split()[:8]).strip(" ,.")]
+
+
+def tagalog_copy(clip, ai):
+    """Small AIs write poor Tagalog, so the title is a real line of the speaker. The AI only chooses."""
+    lines = strong_lines(clip["text"])
+    ans = ai.ask("A Filipino video clip says:\n" + clip["text"][:1500] + "\n\nWhich line is the best title?\n" +
+                 "\n".join("%d. %s" % (i + 1, x) for i, x in enumerate(lines)) +
+                 "\n\nbest: the number of the line.\nhashtags: 3 to 5 simple English or Tagalog words about the subject.",
+                 PICK, 80) if len(lines) > 1 else None
+    ans = ans if isinstance(ans, dict) else {}
+    n = ans.get("best")
+    n = n - 1 if isinstance(n, int) and 0 < n <= len(lines) else 0
+    title = lines[n]
+    rest = [x for x in lines if x != title]
+    return {"title": title[:1].upper() + title[1:], "caption": (rest or lines)[0][:1].upper() + (rest or lines)[0][1:] + ".",
+            "hashtags": ans.get("hashtags") or ["pinoy", "tagalog", "fyp"]}
+
+
 def write_copy(job, clip, ai):
     path = os.path.join(job.work, "titles.json")
     memo = cached(path)
     k = key(clip["text"])
+    if job.lang == "tl":
+        if k not in memo:
+            memo[k] = tagalog_copy(clip, ai)
+            save_json(path, memo)
+        return memo[k]
     if k not in memo:
         ans = ai.ask(clip["text"][:2500], WRITE, 160, EXAMPLES, WRITER)
         if not (isinstance(ans, dict) and str(ans.get("title", "")).strip()):
@@ -611,6 +704,22 @@ def line_up(words, text, at, end):
     return first, last + n - 1
 
 
+def snap(words, at, end):
+    """When the two hearings differ too much to match: the nearest beginning and end of a sentence."""
+    if len(words) < 6:
+        return None
+    stops = [i for i, w in enumerate(words) if re.search(r"[.?!][\"']?$", w[2])
+             or i + 1 < len(words) and words[i + 1][0] - w[1] > 0.7]
+    starts = [0] + [i + 1 for i in stops if i + 1 < len(words)]
+    first = min(starts, key=lambda i: abs(words[i][0] - at))
+    if abs(words[first][0] - at) > 2.6:
+        first = min(range(len(words)), key=lambda i: abs(words[i][0] - at))
+    last = min(stops or [len(words) - 1], key=lambda i: abs(words[i][1] - end))
+    if abs(words[last][1] - end) > 2.6:
+        last = min(range(len(words)), key=lambda i: abs(words[i][1] - end))
+    return (first, last) if last - first > 4 else None
+
+
 def ass_time(t):
     c = max(0, int(round(t * 100)))
     return "%d:%02d:%02d.%02d" % (c // 360000, c // 6000 % 60, c // 100 % 60, c % 100)
@@ -627,11 +736,26 @@ def plain(s):
     return re.sub(r"\s+", " ", s).strip()
 
 
-def group_words(words):
+PLACES = {"low": 1660, "normal": 1480, "high": 1190}
+SIZES = {"small": 0.8, "medium": 1.0, "large": 1.22}
+# colours are written blue-green-red, as subtitle files want them
+LOOKS = {
+    "marker": {"hit": "00E5FF"},                                        # the spoken word turns yellow
+    "green": {"hit": "4DFF39"},
+    "fill": {"hit": "B45CFF", "stay": True},                            # words stay coloured once spoken
+    "box": {"hit": "101010", "edge": "00E5FF", "bord": 15, "shadow": 0},  # black word on a yellow patch
+    "pop": {"size": 150, "words": 1, "chars": 12, "bounce": True},      # one big word at a time
+    "clean": {"font": "Poppins", "size": 66, "caps": False, "bord": 4, "shadow": 2, "words": 6, "chars": 30},
+}
+PLAIN = {"font": "Anton", "size": 104, "caps": True, "hit": "", "edge": "", "bord": 8, "shadow": 3,
+         "words": 4, "chars": 18, "stay": False, "bounce": False}
+
+
+def group_words(words, most=4, chars=18):
     groups, cur = [], []
     for w in words:
-        if cur and (len(cur) >= 4 or w[0] - cur[-1][1] > 0.6
-                    or len(" ".join(x[2] for x in cur)) + len(w[2]) > 18
+        if cur and (len(cur) >= most or w[0] - cur[-1][1] > 0.6
+                    or len(" ".join(x[2] for x in cur)) + len(w[2]) > chars
                     or re.search(r"[.?!]$", cur[-1][2])):
             groups.append(cur)
             cur = []
@@ -641,10 +765,9 @@ def group_words(words):
     return groups
 
 
-PLACES = {"low": 1660, "normal": 1480, "high": 1190}
-
-
-def make_ass(path, words, title, dur, place="normal"):
+def make_ass(path, words, title, dur, place="normal", look="marker", size="medium"):
+    k = dict(PLAIN, **LOOKS.get(look, {}))
+    scale = SIZES.get(size, 1.0)
     head = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -654,28 +777,40 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Word,Anton,104,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,1,0,1,8,3,2,70,70,440,1
+Style: Word,%s,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,%d,0,0,0,100,100,1,0,1,%d,%d,2,70,70,440,1
 Style: Title,Anton,74,&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,16,0,8,110,110,270,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
+""" % (k["font"], round(k["size"] * scale), -1 if k["font"] == "Poppins" else 0,
+       8 if look == "box" else k["bord"], k["shadow"])
     lines = []
     if title:
         lines.append("Dialogue: 1,%s,%s,Title,,0,0,0,,%s" % (ass_time(0), ass_time(dur), ass_text(title)))
-    groups = group_words(words)
+
+    def paint(word, on):
+        t = ass_text(plain(word))
+        t = t.upper() if k["caps"] else t
+        if not on or not k["hit"]:
+            return t
+        edge = "\\3c&H%s&\\bord%d\\shad0" % (k["edge"], k["bord"]) if k["edge"] else ""
+        grow = "" if k["stay"] or k["edge"] else "\\fscx108\\fscy108"
+        return "{\\c&H%s&%s%s}%s{\\r}" % (k["hit"], edge, grow, t)
+    # large letters need fewer of them on a line
+    groups = group_words(words, k["words"], round(k["chars"] / max(1.0, scale)))
+    spot = "\\pos(540,%d)" % PLACES.get(place, 1480)
     free = 0.0
     for gi, g in enumerate(groups):
         limit = groups[gi + 1][0][0] if gi + 1 < len(groups) else dur
         end = min(limit, g[-1][1] + 0.35)
-        for i, w in enumerate(g):
-            begin = max(free, w[0])
-            free = stop = max(begin + 0.04, g[i + 1][0] if i + 1 < len(g) else end)
-            text = " ".join(
-                ("{\\c&H00E5FF&\\fscx108\\fscy108}%s{\\r}" if i == j else "%s") % ass_text(plain(x[2]).upper())
-                for j, x in enumerate(g))
-            lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,{\\pos(540,%d)}%s" % (
-                ass_time(begin), ass_time(stop), PLACES.get(place, 1480), text))
+        turns = [(g[0][0], end, -1)] if not k["hit"] else [
+            (w[0], g[i + 1][0] if i + 1 < len(g) else end, i) for i, w in enumerate(g)]
+        for a, b, i in turns:
+            begin = max(free, a)
+            free = stop = max(begin + 0.04, b)
+            text = " ".join(paint(x[2], j == i or (k["stay"] and j < i)) for j, x in enumerate(g))
+            move = "\\fscx78\\fscy78\\t(0,80,\\fscx108\\fscy108)\\t(80,150,\\fscx100\\fscy100)" if k["bounce"] else ""
+            lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,{%s%s}%s" % (ass_time(begin), ass_time(stop), spot, move, text))
     with open(path, "w", encoding="utf-8") as f:
         f.write(head + "\n".join(lines) + "\n")
 
@@ -704,16 +839,19 @@ def render(job, start, dur, fps, at, span, text, out):
 def hear_again(job, c, total, wav, on_part):
     """The exact words of a chosen clip, and where it should start and end."""
     wide = max(0.0, c["a"] - 2.5)
-    path = os.path.join(job.work, "words-%s.json" % key("%.2f %.2f" % (c["a"], c["b"])))
+    path = os.path.join(job.work, "words-%s.json" % key("%.2f %.2f %s" % (c["a"], c["b"], job.lang)))
     if not os.path.exists(path):
         # listen with the better model, a little wider than the clip
         part = os.path.join(job.work, "clip.wav")
         ffmpeg(job, ["-ss", "%.3f" % wide, "-t", "%.3f" % (min(total, c["b"] + 2.5) - wide),
                      "-i", wav, "-c", "copy", part])
-        save_json(path, words_from(whisper(job, job.model("ggml-small.en-q5_1.bin"), part, ["-ojf"], on_part)))
+        model, extra = "ggml-small.en-q5_1.bin", ["-ojf"]
+        if job.lang == "tl":        # Tagalog needs the big one to be right most of the time
+            model, extra = "ggml-large-v3-turbo-q5_0.bin", ["-ojf", "-bs", "1", "-bo", "1"]
+        save_json(path, words_from(whisper(job, job.model(model), part, extra, on_part)))
         os.remove(part)
     words = load_json(path)
-    exact = line_up(words, c["text"], c["a"] - wide, c["b"] - wide)
+    exact = line_up(words, c["text"], c["a"] - wide, c["b"] - wide) or snap(words, c["a"] - wide, c["b"] - wide)
     if exact:
         first, last = exact
         before = words[first - 1][1] if first else 0.0
@@ -751,8 +889,7 @@ def make(job):
     job.work = os.path.join(job.home, "work", key("%s|%d|%.1f" % (job.name, job.size, total)))
     os.makedirs(job.work, exist_ok=True)
     fonts = os.path.join(job.work, "fonts")
-    if not os.path.isdir(fonts):
-        shutil.copytree(os.path.join(job.home, "fonts"), fonts)
+    shutil.copytree(os.path.join(job.home, "fonts"), fonts, dirs_exist_ok=True)
 
     wav = os.path.join(job.work, "audio.wav")
     if not os.path.exists(wav):
@@ -761,10 +898,11 @@ def make(job):
         os.replace(os.path.join(job.work, "audio.tmp.wav"), wav)
     loud = loudness(job, wav)
 
-    sents = to_sentences(rough_transcript(job, wav, total, loud))
+    segs = rough_transcript(job, wav, total, loud)
+    sents = to_sentences(list(split_quiet(segs, loud)) if job.lang == "tl" else segs)
     job.info["words"] = sum(len(s["text"].split()) for s in sents)
     if not sents:
-        raise Stop("I couldn't hear clear English speech in this video, so there was nothing to clip.")
+        raise Stop("I couldn't hear clear speech in this video, so there was nothing to clip.")
 
     cands = candidates(sents, excitement(loud), job.shortest, job.longest, max(job.clips + 2, job.clips * 2))
     job.info["checked"] = len(cands)
@@ -807,10 +945,11 @@ def make(job):
         title = plain(str(c["title"])).strip("\"' .")
         if len(title) > 70:
             title = title[:70].rsplit(" ", 1)[0]
-        tag = key("%.2f %.2f %s %s %s %s %s" % (c["a"], c["b"], job.style, job.small, job.title, job.place, title))
+        tag = key("%.2f %.2f %s %s %s %s %s %s %s" % (
+            c["a"], c["b"], job.style, job.small, job.title, job.place, job.look, job.letters, title))
         if tag not in done:
             start, dur = c["start"], c["dur"]
-            make_ass(os.path.join(job.work, "clip.ass"), c["words"], title if job.title else "", dur, job.place)
+            make_ass(os.path.join(job.work, "clip.ass"), c["words"], title if job.title else "", dur, job.place, job.look, job.letters)
             safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
             out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
             render(job, start, dur, fps, i / n, 1.0 / n, text, out)

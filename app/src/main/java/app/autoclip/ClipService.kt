@@ -34,14 +34,15 @@ class ClipService : Service() {
         private const val DONE = 2
         @Volatile private var stopped = false
 
-        fun download(c: Context) = c.startForegroundService(Intent(c, ClipService::class.java).setAction("download"))
+        fun download(c: Context, lang: String = "en") = c.startForegroundService(
+            Intent(c, ClipService::class.java).setAction("download").putExtra("lang", lang))
         fun clip(c: Context, video: Source, s: Settings) = c.startForegroundService(
             Intent(c, ClipService::class.java).setAction("clip").setData(video.uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 .putExtra("name", video.name).putExtra("size", video.size)
                 .putExtra("clips", s.clips).putExtra("shortest", s.shortest).putExtra("longest", s.longest)
                 .putExtra("style", s.style).putExtra("title", s.title).putExtra("small", s.small).putExtra("test", s.test)
-                .putExtra("place", s.place))
+                .putExtra("place", s.place).putExtra("lang", s.lang).putExtra("look", s.look).putExtra("letters", s.letters))
 
         fun stop() {
             stopped = true
@@ -73,13 +74,13 @@ class ClipService : Service() {
             Pending.begin(this, Source(it, intent.getStringExtra("name") ?: "video", intent.getLongExtra("size", 0)))
         }
         stopped = false
-        Work.status.value = if (intent.action == "download") Status.Downloading(0, Models.TOTAL)
+        Work.status.value = if (intent.action == "download") Status.Downloading(0, Models.size(intent.getStringExtra("lang") ?: "en"))
             else Status.Working(intent.getStringExtra("name") ?: "", 1, 0f, "")
         val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoclip:work")
         lock.acquire(24 * 3600_000L)
         thread {
             val end = try {
-                if (intent.action == "download") download() else clip(intent)
+                if (intent.action == "download") download(intent.getStringExtra("lang") ?: "en") else clip(intent)
             } catch (e: Throwable) {
                 Status.Failed(e.message ?: e.toString())
             }
@@ -93,9 +94,9 @@ class ClipService : Service() {
         return START_REDELIVER_INTENT
     }
 
-    private fun download(): Status {
+    private fun download(lang: String): Status {
         Models.unpack(this)
-        Models.download(this, { stopped }) { done, total ->
+        Models.download(this, lang, { stopped }) { done, total ->
             Work.status.value = Status.Downloading(done, total)
             update("Downloading the AI", (100 * done / total).toInt())
         }
@@ -105,7 +106,7 @@ class ClipService : Service() {
 
     private fun clip(i: Intent): Status {
         Models.unpack(this)
-        Models.quickScan(this) { stopped }
+        if (i.getStringExtra("lang") != "tl") Models.quickScan(this) { stopped }
         if (!Python.isStarted()) Python.start(AndroidPlatform(this))
         val uri = i.data ?: return Status.Failed("No video was chosen.")
         val name = i.getStringExtra("name") ?: "video"
@@ -133,6 +134,8 @@ class ClipService : Service() {
                 .put("title", i.getBooleanExtra("title", true)).put("small", i.getBooleanExtra("small", false))
                 .put("minutes", if (i.getBooleanExtra("test", false)) 5 else 0)
                 .put("threads", 4).put("place", i.getStringExtra("place") ?: "normal")
+                .put("lang", i.getStringExtra("lang") ?: "en").put("look", i.getStringExtra("look") ?: "marker")
+                .put("letters", i.getStringExtra("letters") ?: "medium")
             val answer = Python.getInstance().getModule("clipper").callAttr("main", cfg.toString(), Listener(name).also { times.fill(0.0); step = 0; tick = 0L; charge = battery() }).toString()
             JSONObject(answer).also { report(i, it) }
         }
@@ -178,12 +181,12 @@ class ClipService : Service() {
             "Video length" to Report.span(length))
         steps.forEachIndexed { n, name -> rows += "${n + 1}. $name" to if (times[n] > 0) Report.span(times[n]) else "-" }
         rows += "1-hour video" to (Report.hour(times, length, heard, f.optInt("checked"), made, wanted,
-            f.optString("scan") == "quick" || !File(Models.folder(this), "ggml-tiny.en-q5_1.bin").exists())
+            f.optString("scan") != "careful" || !File(Models.folder(this), "ggml-tiny.en-q5_1.bin").exists())
             ?.let { "about " + Report.span(it) } ?: if (made > 0) "can't tell, part was done earlier" else "-")
         rows += "Words heard" to f.optInt("words").toString()
         rows += "Moments" to "${f.optInt("checked")} checked, ${f.optInt("rated")} rated by AI"
         rows += "Listening" to f.optString("scan", "-")
-        rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, " +
+        rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, ${i.getStringExtra("look")}, " +
             if (i.getBooleanExtra("small", false)) "720p" else "1080p"
         rows += "Closed by phone" to Pending.closed(this).let { if (it == 0) "no" else "$it times, ${Pending.why(this)}" }
         rows += "Battery" to "$charge% to ${battery()}%"

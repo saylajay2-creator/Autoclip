@@ -251,11 +251,18 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
                 Ghost("Show report", go = report)
             }
             VideoBox(video) { pick.launch(arrayOf("video/*")) }
+            Choice("Language in the video", listOf("en" to "English", "tl" to "Tagalog / Taglish"), set.lang) { change(set.copy(lang = it)) }
+            if (!Models.ready(c, set.lang)) Card {
+                Body("Tagalog needs one more download of about 630 MB, best on Wi-Fi. After that it works offline too. It is slower than English.", color = Paper)
+                Ghost("Download Tagalog") { ClipService.download(c, "tl") }
+            }
             Choice("How many clips", listOf(3 to "3", 5 to "5", 8 to "8", 12 to "12"), set.clips) { change(set.copy(clips = it)) }
             Choice("Clip length", listOf(15 to "15-30 s", 25 to "25-60 s", 45 to "45-90 s"), set.shortest) {
                 change(set.copy(shortest = it, longest = mapOf(15 to 30, 25 to 60, 45 to 90)[it]!!))
             }
             Looks(set.style) { change(set.copy(style = it)) }
+            Captions(set.look) { change(set.copy(look = it)) }
+            Choice("Subtitle size", listOf("small" to "Small", "medium" to "Medium", "large" to "Large"), set.letters) { change(set.copy(letters = it)) }
             Choice("Subtitle height", listOf("low" to "Low", "normal" to "Normal", "high" to "High"), set.place) { change(set.copy(place = it)) }
             Column {
                 Switchy("Show the title on the video", null, set.title) { change(set.copy(title = it)) }
@@ -264,7 +271,8 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
             }
         }
         Box(Modifier.padding(20.dp, 12.dp)) {
-            Big(if (video == null) "Choose a video first" else "Make clips", video != null) {
+            val able = Models.ready(c, set.lang)
+            Big(if (video == null) "Choose a video first" else if (!able) "Download Tagalog first" else "Make clips", video != null && able) {
                 video?.let { ClipService.clip(c, it, set) }
             }
         }
@@ -283,7 +291,7 @@ private fun VideoBox(video: Source?, go: () -> Unit) {
                 Image(painterResource(R.drawable.ic_front), null, Modifier.size(96.dp))
                 Text("Choose a video", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
-                Body("English podcasts, interviews and talks work best")
+                Body("Podcasts, interviews, vlogs and talks work best")
             }
         } else {
             look.first?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxWidth().aspectRatio(16f / 9), contentScale = ContentScale.Crop) }
@@ -320,6 +328,45 @@ private fun <T> Choice(label: String, options: List<Pair<T, String>>, now: T, se
                 }
             }
         }
+    }
+}
+
+/** Every style shown the way it will look, on a small piece of picture. */
+@Composable
+private fun Captions(now: String, set: (String) -> Unit) {
+    val c = LocalContext.current
+    val anton = remember { FontFamily(Font("Anton-Regular.ttf", c.assets)) }
+    val poppins = remember { FontFamily(Font("Poppins-Bold.ttf", c.assets)) }
+    val white = Color.White
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Subtitle style", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        listOf("marker" to "Yellow word", "green" to "Green word", "fill" to "Fill pink", "box" to "Yellow box", "pop" to "One big word", "clean" to "Clean")
+            .chunked(2).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEach { (id, name) ->
+                        val on = id == now
+                        Column(Modifier.weight(1f).clip(Round).background(Panel).border(2.dp, if (on) Marker else Color.Transparent, Round)
+                            .selectable(on, role = Role.RadioButton) { set(id) }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF4A5563)),
+                                Arrangement.Center, Alignment.CenterVertically) {
+                                val a = TextStyle(fontFamily = anton, fontSize = 20.sp, color = white)
+                                when (id) {
+                                    "pop" -> Text("WOW", style = a.copy(fontSize = 30.sp))
+                                    "clean" -> Text("Like this one", style = a.copy(fontFamily = poppins, fontSize = 14.sp))
+                                    else -> {
+                                        Text("LIKE ", style = a.copy(color = if (id == "fill") Color(0xFFFF5CB4) else white))
+                                        Text("THIS", style = a.copy(color = when (id) { "marker" -> Marker; "green" -> Color(0xFF39FF4D)
+                                            "fill" -> Color(0xFFFF5CB4); else -> Ink }),
+                                            modifier = if (id == "box") Modifier.background(Marker, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp) else Modifier)
+                                        Text(" ONE", style = a)
+                                    }
+                                }
+                            }
+                            Text(name, Modifier.padding(top = 6.dp), fontSize = 13.sp, color = if (on) Paper else Quiet)
+                        }
+                    }
+                }
+            }
     }
 }
 
