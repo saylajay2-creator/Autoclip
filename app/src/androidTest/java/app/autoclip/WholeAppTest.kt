@@ -37,6 +37,28 @@ class WholeAppTest {
         o.click()
     }
 
+    /** Choosing Tagalog asks for its download, and makes the app ready for it. */
+    @Test fun choosesTagalog() {
+        open(null)
+        tap("Make")
+        tap("Tagalog / Taglish")
+        shot("a-tagalog")
+        tap("Download Tagalog")
+        val end = System.currentTimeMillis() + 10 * 60_000
+        while (!Models.ready(app, "tl")) {
+            (Work.status.value as? Status.Failed)?.let { fail(it.message) }
+            assertTrue("download too slow", System.currentTimeMillis() < end)
+            Thread.sleep(1000)
+        }
+        Thread.sleep(2000)
+        shot("b-tagalog-ready")
+        device.swipe(500, 1500, 500, 300, 40)
+        shot("c-styles")
+        device.swipe(500, 1500, 500, 300, 40)
+        shot("d-more")
+        Settings().save(app)
+    }
+
     /** Starts a job and ends in the middle of it, which kills the app, as some phones do. */
     @Test fun leavesInTheMiddle() {
         val uri = add("Second talk.mp4")
@@ -76,6 +98,7 @@ class WholeAppTest {
         }
         shot("3-ready")
         val uri = add("Test talk.mp4")
+        Settings(look = "box", letters = "large").save(app)
         open(uri)
         Thread.sleep(2500)
         tap("3")

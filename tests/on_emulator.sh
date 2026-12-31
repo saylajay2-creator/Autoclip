@@ -12,6 +12,7 @@ press() { # tap the element with this text
   set -- $b; adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
 }
 try makesClips | tee out/result.txt
+try choosesTagalog | tee out/result3.txt
 
 echo "== the app is closed in the middle"
 try leavesInTheMiddle | tee out/result2.txt
@@ -36,4 +37,4 @@ adb logcat -d > out/logcat.txt
 grep -E "AndroidRuntime|FATAL|python" out/logcat.txt | tail -40
 adb pull /sdcard/Android/data/$P/files/test out/ | tail -1
 cat out/test/log.txt
-grep -q "^OK" out/result.txt && grep -q "^OK" out/result2.txt && grep -q "Continue was" out/resume.txt && grep -q "came back" out/resume.txt && grep -q "clips made" out/resume.txt
+grep -q "^OK" out/result.txt && grep -q "^OK" out/result2.txt && grep -q "^OK" out/result3.txt && grep -q "Continue was" out/resume.txt && grep -q "came back" out/resume.txt && grep -q "clips made" out/resume.txt
