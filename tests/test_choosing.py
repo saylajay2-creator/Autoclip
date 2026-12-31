@@ -20,6 +20,12 @@ lines = ["Number two, angles are the fun part.", "You can go high, you can go lo
          "You want to have some source of light on your face.", "Always have light on the subject and make the quality the best it can be."]
 got = clipper.candidates([{"a": i * 4.0, "b": i * 4 + 3.8, "text": t, "laugh": False} for i, t in enumerate(lines)], [0.0] * 200, 15, 30, 5)
 assert sorted(c["text"][:12] for c in got) == ["Number three", "Number two, "], got
+c = {"a": 20.0, "b": 32.0, "said": "x", "text": "x"}
+near = [{"a": 16.0, "b": 19.8, "text": "Before."}, {"a": 32.1, "b": 36.0, "text": "After."}, {"a": 36.0, "b": 40.0, "text": "Number four, next."}]
+more = clipper.longer(c, near, 30)
+assert (more["b"], more["text"]) == (36.0, "x After."), more
+more = clipper.longer(more, near, 30)
+assert (more["a"], more["text"]) == (16.0, "Before. x After."), more
 words = [[0, .3, "wall."], [1, 1.2, "What"], [1.2, 1.4, "if"], [1.4, 1.5, "I"], [1.5, 1.9, "told"], [2, 2.2, "you"],
          [3, 3.2, "our"], [3.2, 3.5, "number"], [3.5, 3.9, "one."], [5, 5.3, "That"]]
 assert clipper.line_up(words, "What if I told you our number one.", 1.4, 3.2) == (1, 8)

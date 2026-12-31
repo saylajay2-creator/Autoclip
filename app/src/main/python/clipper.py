@@ -364,7 +364,7 @@ def value(sents, marks):
     v += 4.5 if TOPIC.search(first) else 2.0 if OPENER.search(first) else 0.0
     v -= 8.0 * sum(bool(TOPIC.search(s["text"])) for s in sents[1:])      # never run into the next topic
     v += 0.5 * min(2.0, marks[0])
-    v -= 1.5 if WEAK_START.match(first) else 0.0
+    v -= 3.0 if WEAK_START.match(first) else 0.0
     v += min(1.0, marks[-1]) if re.search(r"[.?!][\"']?$", last) else -1.0
     v -= 2.5 if sum(len(s["text"].split()) for s in sents) / dur < 0.8 else 0.0
     return v
@@ -378,7 +378,7 @@ def candidates(sents, exc, lo, hi, limit):
     marks = [interest(s, exc) for s in sents]
     found = []
     # a little breathing room is added around the words later, so this comes out at least as long as asked
-    for least in (lo - 0.7, lo * 0.7):
+    for least in (lo + 0.3, lo - 0.7, lo * 0.7):
         for i in range(len(sents)):
             for j in range(i, len(sents)):
                 d = sents[j]["b"] - sents[i]["a"]
@@ -731,6 +731,17 @@ def hear_again(job, c, total, wav, on_part):
         c["text"] = " ".join(w[2] for w in words)       # better words for the title too
 
 
+def longer(c, sents, hi):
+    """Adds the next sentence, or the one before, without running into another topic."""
+    after = next((s for s in sents if s["a"] >= c["b"] - 0.05), None)
+    before = next((s for s in reversed(sents) if s["b"] <= c["a"] + 0.05), None)
+    if after and not TOPIC.search(after["text"]) and after["b"] - c["a"] <= hi:
+        return dict(c, b=after["b"], text=c["said"] + " " + after["text"], said=c["said"] + " " + after["text"])
+    if before and not TOPIC.search(c["said"]) and c["b"] - before["a"] <= hi:
+        return dict(c, a=before["a"], text=before["text"] + " " + c["said"], said=before["text"] + " " + c["said"])
+    return None
+
+
 def make(job):
     job.progress(1, 0.0, "", True)
     total, fps = probe(job)
@@ -769,7 +780,13 @@ def make(job):
         job.proc = None
     chosen = cands[:job.clips]
     for i, c in enumerate(chosen):
-        hear_again(job, c, total, wav, lambda f: job.progress(4, 0.7 * (i + f) / len(chosen), "listening again to the chosen clips"))
+        c["said"] = c["text"]
+        for _ in range(4):
+            hear_again(job, c, total, wav, lambda f: job.progress(4, 0.7 * (i + f) / len(chosen), "listening again to the chosen clips"))
+            more = longer(c, sents, job.longest) if c["dur"] < job.shortest - 0.2 else None      # exact cuts can come out shorter
+            if not more:
+                break
+            c.update(more)
     job.progress(4, 0.7, "", True)
     ai = LocalAI(job)
     try:
