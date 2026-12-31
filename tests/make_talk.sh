@@ -19,3 +19,4 @@ ffmpeg -v error -nostdin -y -i "$D/talk.wav" -f lavfi -i "gradients=s=1280x720:r
   -filter_complex "[0:a]asplit[a][w];[w]showwaves=s=900x260:mode=cline:colors=white:r=30[s];[1:v][s]overlay=(W-w)/2:(H-h)/2:shortest=1[v]" \
   -map "[v]" -map "[a]" -t "$LEN" -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p -c:a aac "$OUT"
 ffprobe -v error -show_entries format=duration,size -of default=nw=1 "$OUT"
+[ -z "${2:-}" ] || cp "$D/talk.txt" "$2"
