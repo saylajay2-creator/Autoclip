@@ -1,0 +1,17 @@
+name: Compare AIs
+on:
+  push:
+    branches: ["compare/**"]
+jobs:
+  hear:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/compare/tagalog.sh hear
+  titles:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/compare/tagalog.sh titles
