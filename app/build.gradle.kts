@@ -15,7 +15,7 @@ android {
         applicationId = "app.autoclip"
         minSdk = 29
         targetSdk = 34
-        versionCode = ((findProperty("build") as String?) ?: "1").toInt()
+        versionCode = ((findProperty("buildNumber") as String?) ?: "1").toInt()
         versionName = "1.0.$versionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += abi }
