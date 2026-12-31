@@ -83,6 +83,10 @@ class WholeAppTest {
         log.append("${(System.currentTimeMillis() - t0) / 1000}s finished\n")
         Thread.sleep(2500)
         shot("6-clips")
+        tap("Show report")
+        shot("7-report")
+        assertTrue(Report.rows.value.any { it.first == "1-hour video" && it.second.startsWith("about") })
+        Report.rows.value.forEach { log.append("${it.first}: ${it.second}\n") }
         assertTrue(Clips.all.value.isNotEmpty())
         Clips.all.value.forEachIndexed { n, c ->
             log.append("\n${c.start} ${c.duration}\n${c.title}\n${c.post}\n")

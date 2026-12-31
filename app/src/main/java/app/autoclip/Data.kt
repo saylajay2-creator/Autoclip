@@ -17,6 +17,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Clips.load(this)
+        Report.load(this)
         Work.ready.value = Models.ready(this)
     }
 }
@@ -59,6 +60,42 @@ object Work {
     val status = MutableStateFlow<Status>(Status.Idle)
     val ready = MutableStateFlow(false)
     val busy get() = status.value is Status.Working || status.value is Status.Downloading
+}
+
+/** Facts about the last run, made to fit in one screenshot. */
+object Report {
+    val rows = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    private fun file(c: Context) = File(c.filesDir, "report.json")
+
+    fun load(c: Context) {
+        rows.value = try {
+            val a = JSONArray(file(c).readText())
+            List(a.length()) { a.getJSONArray(it).run { getString(0) to getString(1) } }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun save(c: Context, list: List<Pair<String, String>>) {
+        rows.value = list
+        val a = JSONArray()
+        list.forEach { a.put(JSONArray().put(it.first).put(it.second)) }
+        file(c).writeText(a.toString())
+    }
+
+    fun span(seconds: Double): String {
+        val t = Math.round(seconds)
+        return when {
+            t >= 3600 -> "${t / 3600} h ${t % 3600 / 60} min"
+            t >= 60 -> "${t / 60} min ${t % 60} s"
+            else -> "$t s"
+        }
+    }
+
+    /** Listening grows with the video. The rest depends on how many clips are made. */
+    fun hour(times: DoubleArray, length: Double, heard: Double, checked: Int, made: Int, wanted: Int): Double? {
+        if (length < 60 || heard < length * 0.9 || checked < 1 || made < 1) return null
+        return (times[0] + times[1]) * 3600 / length + times[2] * maxOf(1.0, wanted * 3.0 / checked) +
+            (times[3] + times[4]) * maxOf(1.0, wanted.toDouble() / made)
+    }
 }
 
 /** The finished clips, newest first. The videos themselves live in the phone's gallery. */

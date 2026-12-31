@@ -1,5 +1,6 @@
 package app.autoclip
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,9 +11,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
@@ -113,8 +117,8 @@ class ClipService : Service() {
                 .put("title", i.getBooleanExtra("title", true)).put("small", i.getBooleanExtra("small", false))
                 .put("minutes", if (i.getBooleanExtra("test", false)) 5 else 0)
                 .put("threads", 4)
-            val answer = Python.getInstance().getModule("clipper").callAttr("main", cfg.toString(), Listener(name)).toString()
-            JSONObject(answer)
+            val answer = Python.getInstance().getModule("clipper").callAttr("main", cfg.toString(), Listener(name).also { times.fill(0.0); step = 0; tick = 0L; charge = battery() }).toString()
+            JSONObject(answer).also { report(i, it) }
         }
         copy?.delete()
         return when {
@@ -124,9 +128,57 @@ class ClipService : Service() {
         }
     }
 
+    private val times = DoubleArray(5)
+    private var step = 0
+    private var tick = 0L
+    private var charge = 0
+
+    private fun count(next: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (step in 1..5) times[step - 1] += (now - tick) / 1000.0
+        step = next
+        tick = now
+    }
+
+    private fun battery() = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+
+    private fun report(i: Intent, r: JSONObject) {
+        val at = step
+        count(0)
+        val f = r.optJSONObject("info") ?: JSONObject()
+        val length = f.optDouble("length", 0.0)
+        val heard = f.optDouble("heard", 0.0)
+        val made = r.optJSONArray("clips")?.length() ?: 0
+        val wanted = i.getIntExtra("clips", 5)
+        val memory = ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        val chip = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else "${Build.HARDWARE} ${Build.BOARD}"
+        val rows = mutableListOf(
+            "Result" to when {
+                made > 0 -> "$made of $wanted clips made"
+                r.has("cancelled") -> "You stopped it"
+                else -> "Stopped at step $at: " + r.optString("error").take(220)
+            },
+            "Total time" to Report.span(times.sum()),
+            "Video length" to Report.span(length))
+        steps.forEachIndexed { n, name -> rows += "${n + 1}. $name" to if (times[n] > 0) Report.span(times[n]) else "-" }
+        rows += "1-hour video" to (Report.hour(times, length, heard, f.optInt("checked"), made, wanted)
+            ?.let { "about " + Report.span(it) } ?: if (made > 0) "can't tell, part was done earlier" else "-")
+        rows += "Words heard" to f.optInt("words").toString()
+        rows += "Moments" to "${f.optInt("checked")} checked, ${f.optInt("rated")} rated by AI"
+        rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, " +
+            if (i.getBooleanExtra("small", false)) "720p" else "1080p"
+        rows += "Battery" to "$charge% to ${battery()}%"
+        rows += "Phone" to "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
+        rows += "Chip" to chip + if (f.optBoolean("quick")) " (fast version)" else " (older-chip version)"
+        rows += "Memory" to "%.1f GB, %.1f GB free".format(memory.totalMem / 1e9, memory.availMem / 1e9)
+        rows += "App" to (packageManager.getPackageInfo(packageName, 0).versionName ?: "")
+        Report.save(this, rows)
+    }
+
     /** Called from the Python engine. */
     inner class Listener(private val video: String) {
         fun onProgress(step: Int, fraction: Double, text: String) {
+            if (step != this@ClipService.step) count(step)
             Work.status.value = Status.Working(video, step, fraction.toFloat(), text)
             update(steps[step - 1], (fraction * 100).toInt())
         }

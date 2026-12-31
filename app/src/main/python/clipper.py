@@ -39,6 +39,7 @@ class Job:
         self.listener = listener
         self.last = 0.0
         self.quick = chip_is_quick()
+        self.info = {"heard": 0.0}       # facts for the report screen
 
     def model(self, name):
         return os.path.join(self.home, "models", name)
@@ -240,6 +241,7 @@ def rough_transcript(job, wav, total, loud):
             raw = whisper(job, job.model("ggml-base.en-q5_1.bin"), wavpart,
                           ["-oj", "-mc", "0", "-bs", "1", "-bo", "1",
                            "--vad", "-vm", job.model("silero-vad.bin")], part)
+            job.info["heard"] += b - a
             save_json(cache, [[a + s["offsets"]["from"] / 1000.0,
                                a + s["offsets"]["to"] / 1000.0, s["text"].strip()] for s in raw])
             os.remove(wavpart)
@@ -669,6 +671,7 @@ def make(job):
     total, fps = probe(job)
     if job.minutes:
         total = min(total, job.minutes * 60.0)
+    job.info["length"] = total
     job.work = os.path.join(job.home, "work", key("%s|%d|%.1f" % (job.name, job.size, total)))
     os.makedirs(job.work, exist_ok=True)
     fonts = os.path.join(job.work, "fonts")
@@ -683,16 +686,19 @@ def make(job):
     loud = loudness(job, wav)
 
     sents = to_sentences(rough_transcript(job, wav, total, loud))
+    job.info["words"] = sum(len(s["text"].split()) for s in sents)
     if not sents:
         raise Stop("I couldn't hear clear English speech in this video, so there was nothing to clip.")
 
     cands = candidates(sents, excitement(loud), job.shortest, job.longest, job.clips * 3)
+    job.info["checked"] = len(cands)
     if not cands:
         raise Stop("No part had enough talking for clips this long. Try a shorter clip length.")
     job.progress(3, 0.0, "", True)
     ai = LocalAI(job)
     try:
         rate(job, cands, ai)
+        job.info["rated"] = sum(c["ai"] is not None for c in cands)
         chosen = cands[:job.clips]
         for i, c in enumerate(chosen):
             job.progress(4, i / len(chosen), "", True)
@@ -765,17 +771,23 @@ def main(config, listener):
     job = Job(json.loads(config), listener)
     job.work = job.home
     CURRENT = job
+    answer = attempt(job)
+    CURRENT = None
+    job.info["quick"] = job.quick
+    answer["info"] = job.info
+    return json.dumps(answer)
+
+
+def attempt(job):
     try:
-        return json.dumps({"clips": make(job)})
+        return {"clips": make(job)}
     except Cancelled:
-        return json.dumps({"cancelled": True})
+        return {"cancelled": True}
     except Stop as e:
-        return json.dumps({"error": str(e)})
+        return {"error": str(e)}
     except OSError as e:
         if e.errno == 28:
-            return json.dumps({"error": "The phone's storage is full. Free some space and tap Start again."})
-        return json.dumps({"error": "Something went wrong: %r" % e})
+            return {"error": "The phone's storage is full. Free some space and tap Start again."}
+        return {"error": "Something went wrong: %r" % e}
     except Exception as e:
-        return json.dumps({"error": "Something went wrong: %r" % e})
-    finally:
-        CURRENT = None
+        return {"error": "Something went wrong: %r" % e}

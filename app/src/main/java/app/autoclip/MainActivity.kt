@@ -102,19 +102,26 @@ private fun Screen(picked: MutableState<Source?>) {
     LaunchedEffect(status) {
         if (status is Status.Finished) { tab = 1 }
     }
+    var report by remember { mutableStateOf(false) }
+    val rows by Report.rows.collectAsStateWithLifecycle()
     BackHandler(tab == 1) { tab = 0 }
+    if (report) {
+        BackHandler { report = false }
+        ReportPage(rows) { report = false }
+        return
+    }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Box(Modifier.weight(1f)) {
             val s = status
             when {
-                tab == 1 -> ClipList(clips)
+                tab == 1 -> ClipList(clips, rows.isNotEmpty()) { report = true }
                 s is Status.Downloading -> Downloading(s)
                 s is Status.Working -> Working(s)
                 !ready -> Setup(s) {
                     if (Build.VERSION.SDK_INT >= 33) askNotes.launch(Manifest.permission.POST_NOTIFICATIONS)
                     ClipService.download(c)
                 }
-                else -> Make(picked, s)
+                else -> Make(picked, s) { report = true }
             }
         }
         HorizontalDivider(color = Line)
@@ -209,7 +216,7 @@ private fun Ghost(text: String, m: Modifier = Modifier.fillMaxWidth(), go: () ->
 
 // ------------------------------------------------------------------ make
 @Composable
-private fun Make(picked: MutableState<Source?>, status: Status) {
+private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Unit) {
     val c = LocalContext.current
     var set by remember { mutableStateOf(Settings.load(c)) }
     fun change(n: Settings) { set = n; n.save(c) }
@@ -225,7 +232,10 @@ private fun Make(picked: MutableState<Source?>, status: Status) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)) {
             Headline("Make", "clips")
-            if (status is Status.Failed) Problem(status.message)
+            if (status is Status.Failed) {
+                Problem(status.message)
+                Ghost("Show report", go = report)
+            }
             VideoBox(video) { pick.launch(arrayOf("video/*")) }
             Choice("How many clips", listOf(3 to "3", 5 to "5", 8 to "8", 12 to "12"), set.clips) { change(set.copy(clips = it)) }
             Choice("Clip length", listOf(15 to "15-30 s", 25 to "25-60 s", 45 to "45-90 s"), set.shortest) {
@@ -381,7 +391,7 @@ private fun askBattery(c: Context) {
 
 // ------------------------------------------------------------------ clips
 @Composable
-private fun ClipList(clips: List<Clip>) {
+private fun ClipList(clips: List<Clip>, hasReport: Boolean, report: () -> Unit) {
     if (clips.isEmpty()) {
         Page {
             Headline("Your", "clips")
@@ -391,7 +401,28 @@ private fun ClipList(clips: List<Clip>) {
     }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Headline("Your", "clips") }
+        if (hasReport) item { Ghost("Show report", go = report) }
         items(clips, key = { it.uri }) { ClipCard(it) }
+    }
+}
+
+/** Everything on one screen, so one screenshot is enough. */
+@Composable
+private fun ReportPage(rows: List<Pair<String, String>>, close: () -> Unit) {
+    Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
+        Headline("Last", "report")
+        Spacer(Modifier.height(8.dp))
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            rows.forEach { (name, text) ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                    Text(name, Modifier.weight(0.42f).padding(end = 10.dp), fontSize = 14.sp, lineHeight = 18.sp, color = Quiet)
+                    Text(text, Modifier.weight(0.58f), fontSize = 14.sp, lineHeight = 18.sp,
+                        color = if (name == "Total time" || name == "1-hour video") Marker else Paper)
+                }
+            }
+        }
+        Body("Take a screenshot of this page and send it to Claude.", Modifier.padding(vertical = 8.dp))
+        Ghost("Close", go = close)
     }
 }
 
