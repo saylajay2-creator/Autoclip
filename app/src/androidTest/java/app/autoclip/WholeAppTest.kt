@@ -82,6 +82,7 @@ class WholeAppTest {
     }
 
     @Test fun makesClips() {
+        Settings(clips = 3, shortest = 15, longest = 30, look = "box", letters = "large").save(app)
         open(null)
         shot("1-first-start")
         if (!Work.ready.value) {
@@ -98,11 +99,8 @@ class WholeAppTest {
         }
         shot("3-ready")
         val uri = add("Test talk.mp4")
-        Settings(look = "box", letters = "large").save(app)
         open(uri)
         Thread.sleep(2500)
-        tap("3")
-        tap("15-30 s")
         shot("4-chosen")
         tap("Make clips")
         val seen = mutableSetOf<Int>()
