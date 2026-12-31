@@ -88,33 +88,38 @@ done_
 
 cm() { # folder target options...
   local d=$1 t=$2; shift 2
-  env -u CC -u CXX -u AR -u RANLIB -u STRIP -u NM cmake -S "$d" -B "$d/_b" -G Ninja \
+  env -u CC -u CXX -u AR -u RANLIB -u STRIP -u NM cmake -S "$d" -B "$d/$B" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF $GG "$@"
-  ninja -C "$d/_b" -j "$JOBS" "$t"
+  ninja -C "$d/$B" -j "$JOBS" "$t"
 }
+B=_b
 if [ $ABI = arm64-v8a ]; then
-  # dotprod + fp16: Snapdragon 778G and nearly every phone since 2019
-  GG="-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"
+  GG="-DGGML_CPU_ARM_ARCH=armv8-a"                        # runs on every 64-bit phone
+  FAST="-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"       # quicker, for chips that have it
 else
   # only used on the test emulator, which may not offer AVX
-  GG="-DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF"
+  GG="-DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF"; FAST=$GG
 fi
-
+both() { # the same program twice: plain and fast
+  local plain=$GG
+  B=_b cm "$@"
+  GG=$FAST; B=_fast; cm "$@"; GG=$plain; B=_b
+}
 step whisper
 get whisper ggml-org/whisper.cpp v1.9.6
 # silence detection is tiny; several threads fight each other and make it crawl
 sed -i 's/vctx->n_threads = params.n_threads;/vctx->n_threads = 1;/' whisper/src/whisper.cpp
 grep -q 'vctx->n_threads = 1;' whisper/src/whisper.cpp
-cm whisper whisper-cli -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
+both whisper whisper-cli -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
 mkdir -p "$ROOT/app/src/main/assets"
 cp whisper/models/for-tests-silero-v6.2.0-ggml.bin "$ROOT/app/src/main/assets/silero-vad.bin"
 done_
 
 step llama
 [ -d llama ] || { git init -q llama; git -C llama fetch -q --depth 1 https://github.com/ggml-org/llama.cpp c5d32a1369bd50305e1371f745d0068dea36de29; git -C llama checkout -q FETCH_HEAD; }
-cm llama llama-server -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_OPENSSL=OFF \
+both llama llama-server -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_OPENSSL=OFF \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_APP=OFF
 done_
 
@@ -122,6 +127,24 @@ done_
 pack() { "$STRIP" -o "$OUT/lib$2.so" "$1"; }
 pack ffmpeg/ffmpeg ffmpeg
 pack ffmpeg/ffprobe ffprobe
-pack "$(find whisper/_b -name whisper-cli -type f | head -1)" whisper
-pack "$(find llama/_b -name llama-server -type f | head -1)" llama
+for v in _b: _fast:_fast; do
+  pack "$(find whisper/${v%%:*} -name whisper-cli -type f | head -1)" "whisper${v#*:}"
+  pack "$(find llama/${v%%:*} -name llama-server -type f | head -1)" "llama${v#*:}"
+done
+if [ $ABI = arm64-v8a ]; then
+  # newer instructions must be in the fast programs only
+  for f in whisper llama; do
+    n=$("$TC/llvm-objdump" -d --mattr=+dotprod "$OUT/lib$f.so" | grep -cE '[[:space:]](sdot|udot)[[:space:]]' || true)
+    m=$("$TC/llvm-objdump" -d --mattr=+dotprod "$OUT/lib${f}_fast.so" | grep -cE '[[:space:]](sdot|udot)[[:space:]]' || true)
+    echo "$f: $n in plain, $m in fast"; [ "$n" = 0 ] && [ "$m" -gt 0 ]
+  done
+  # the same code linked so it can run on an imitation of an older phone chip (tests/old_chip.sh)
+  mkdir -p "$ROOT/native/static"
+  for v in _b _fast; do
+    for x in "whisper whisper-cli" "llama llama-server"; do set -- $x
+      cmake "$1/$v" -DCMAKE_EXE_LINKER_FLAGS=-static > /dev/null; ninja -C "$1/$v" "$2" | tail -1
+      cp "$(find $1/$v -name $2 -type f | head -1)" "$ROOT/native/static/$1$v"
+    done
+  done
+fi
 ls -la "$OUT"

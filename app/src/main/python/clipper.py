@@ -11,8 +11,22 @@ class Stop(Exception):
     """A problem the person can understand and act on."""
 
 
+class WrongChip(Stop):
+    pass
+
+
 class Cancelled(Exception):
     pass
+
+
+def chip_is_quick():
+    """Newer chips can run the faster build of the AI programs; older ones would crash on it."""
+    try:
+        with open("/proc/cpuinfo") as f:
+            lines = [x.split(":")[1].split() for x in f if x.startswith("Features")]
+    except OSError:
+        return False
+    return bool(lines) and all("asimddp" in x and "asimdhp" in x for x in lines)
 
 
 class Job:
@@ -24,10 +38,14 @@ class Job:
         self.__dict__.update(cfg)
         self.listener = listener
         self.last = 0.0
-        self.step_began = time.time()
+        self.quick = chip_is_quick()
 
     def model(self, name):
         return os.path.join(self.home, "models", name)
+
+    def ai(self, program):
+        """whisper or llama, in the build that suits this chip."""
+        return program.replace(".so", "_fast.so") if self.quick else program
 
     def source(self):
         """ffmpeg arguments that open the video (a file, or a file the phone handed us)."""
@@ -76,6 +94,8 @@ class Job:
         if p.returncode != 0:
             tail = [x.strip() for x in err if x.strip() and "progress" not in x][-6:]
             name = os.path.basename(cmd[0])
+            if p.returncode == -4:
+                raise WrongChip("%s can't run on this phone's chip." % name)
             if p.returncode == -9:
                 raise Stop("The phone ran out of memory and closed %s. Close other apps and tap Start again; "
                            "it continues where it stopped." % name)
@@ -187,8 +207,14 @@ def whisper(job, model, wav, extra, on_part=None):
         m = re.search(r"progress\s*=\s*(\d+)%", x)
         if m and on_part:
             on_part(int(m.group(1)) / 100.0)
-    job.run([job.whisper, "-m", model, "-f", wav, "-t", str(job.threads), "-of", out, "-np", "-pp"] + extra,
-            on_line=line)
+    args = ["-m", model, "-f", wav, "-t", str(job.threads), "-of", out, "-np", "-pp"] + extra
+    try:
+        job.run([job.ai(job.whisper)] + args, on_line=line)
+    except WrongChip:
+        if not job.quick:
+            raise
+        job.quick = False
+        job.run([job.whisper] + args, on_line=line)
     data = load_json(out + ".json")
     os.remove(out + ".json")
     return data.get("transcription", [])
@@ -362,7 +388,7 @@ class LocalAI:
         self.proc = None
         self.log = open(os.path.join(job.work, "ai.log"), "wb")
         self.proc = subprocess.Popen(
-            [job.llama, "-m", job.model("qwen2.5-1.5b-instruct-q4_k_m.gguf"), "-c", "4096", "-np", "1",
+            [job.ai(job.llama), "-m", job.model("qwen2.5-1.5b-instruct-q4_k_m.gguf"), "-c", "4096", "-np", "1",
              "-t", str(job.threads), "--host", "127.0.0.1", "--port", str(PORT)],
             stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, cwd=job.work)
         job.proc = self.proc
