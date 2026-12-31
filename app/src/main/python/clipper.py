@@ -272,26 +272,45 @@ def excitement(loud):
     return res
 
 
-def score(sents, exc):
-    a, b = sents[0]["a"], sents[-1]["b"]
-    dur = max(1.0, b - a)
-    text = " ".join(s["text"] for s in sents)
-    words = len(text.split())
-    first = sents[0]["text"]
-    part = sorted(exc[int(a / STEP):int(b / STEP) + 1]) or [0.0]
-    s = 0.0
-    s += 1.0 * min(5, len(set(m.lower() for m in HOOKS.findall(text))))
-    s += 1.5 * min(3, len(REACT.findall(text)))
-    s += 2.0 * any(x["laugh"] for x in sents)
-    s += 0.6 * min(3, text.count("?")) + 0.6 * min(3, text.count("!"))
-    s += 2.0 if HOOKS.search(first) else 0.0
-    s += 1.0 if "?" in first else 0.0
-    s -= 1.5 if WEAK_START.match(first) else 0.0
-    s += 0.35 * part[int(len(part) * 0.95) - 1 if len(part) > 1 else 0]
-    s += 2.0 * min(1.0, words / dur / 2.6)
-    s -= 3.0 if words / dur < 0.8 else 0.0
-    s += 1.0 if re.search(r"[.?!][\"']?$", sents[-1]["text"]) else -1.0
-    return s
+EMOTION = re.compile(
+    r"\b(cried|cry|crying|laughed|scream\w*|sad|happy|proud|angry|alone|saved|lost|won|broke|failed|fail|"
+    r"best|worst|only|always|not (?:one|a single)|everything|nothing|dream|dreams|kill\w*|"
+    r"friend|friends|mother|father|mom|dad|years old|speechless|could not|couldn't|promise)\b", re.I)
+OPENER = re.compile(
+    r"\b(let me tell you|here's|here is|what if|do you know|did you know|have you ever|imagine|"
+    r"the (?:secret|truth|reason|worst|best|biggest)|nobody|no one|i (?:quit|lost|almost|never))\b", re.I)
+PLUG = re.compile(
+    r"\b(subscribe|sponsor\w*|link in the|promo code|welcome back|welcome to|thank you for (?:listening|watching)|"
+    r"thanks for (?:listening|watching)|see you next|next (?:week|episode)|goodbye|check the notes)\b", re.I)
+
+
+def interest(s, exc):
+    """How gripping one sentence is. An ordinary sentence gets about zero."""
+    t = s["text"]
+    v = 1.0 * min(3, len(HOOKS.findall(t))) + 0.7 * min(3, len(EMOTION.findall(t)))
+    v += 1.5 * min(2, len(REACT.findall(t))) + (2.0 if s["laugh"] else 0.0)
+    v += 0.8 * ("?" in t) + 0.8 * ("!" in t)
+    part = sorted(exc[int(s["a"] / STEP):int(s["b"] / STEP) + 1]) or [0.0]
+    v += 0.15 * part[int((len(part) - 1) * 0.9)]
+    return v - 4.0 * bool(PLUG.search(t))
+
+
+def value(sents, marks):
+    """Interest gathered, minus a price per second: dull beginnings and endings don't pay."""
+    dur = max(1.0, sents[-1]["b"] - sents[0]["a"])
+    first, last = sents[0]["text"], sents[-1]["text"]
+    v = low = top = 0.0
+    for s, m in zip(sents, marks):
+        v += m - 0.17 * (s["b"] - s["a"])
+        top = max(top, v)
+        low = max(low, top - v)
+    v -= 4.0 * low              # a dull stretch in the middle means these are two separate moments
+    v += 2.0 if OPENER.search(first) else 0.0
+    v += 0.5 * min(2.0, marks[0])
+    v -= 1.5 if WEAK_START.match(first) else 0.0
+    v += min(1.0, marks[-1]) if re.search(r"[.?!][\"']?$", last) else -1.0
+    v -= 2.5 if sum(len(s["text"].split()) for s in sents) / dur < 0.8 else 0.0
+    return v
 
 
 def overlaps(x, y):
@@ -299,25 +318,21 @@ def overlaps(x, y):
 
 
 def candidates(sents, exc, lo, hi, limit):
+    marks = [interest(s, exc) for s in sents]
     found = []
     for i in range(len(sents)):
-        best = None
         for j in range(i, len(sents)):
             d = sents[j]["b"] - sents[i]["a"]
             if d > hi:
                 break
-            if d < lo:
-                continue
-            sc = score(sents[i:j + 1], exc)
-            if best is None or sc > best["score"]:
-                best = {"a": sents[i]["a"], "b": sents[j]["b"], "score": sc,
-                        "text": " ".join(s["text"] for s in sents[i:j + 1])}
-        if best:
-            found.append(best)
+            if d >= lo:
+                found.append({"a": sents[i]["a"], "b": sents[j]["b"], "i": i, "j": j,
+                              "score": value(sents[i:j + 1], marks[i:j + 1])})
     found.sort(key=lambda c: -c["score"])
     picked = []
     for c in found:
         if not any(overlaps(c, p) for p in picked):
+            c["text"] = " ".join(s["text"] for s in sents[c.pop("i"):c.pop("j") + 1])
             picked.append(c)
         if len(picked) >= limit:
             break
@@ -383,7 +398,7 @@ RATE = {"type": "object", "required": ["score"],
         "properties": {"score": {"type": "integer", "minimum": 1, "maximum": 10}}}
 WRITE = {"type": "object", "required": ["title", "caption", "hashtags"],
          "properties": {"title": {"type": "string", "maxLength": 60},
-                        "caption": {"type": "string", "maxLength": 200},
+                        "caption": {"type": "string", "maxLength": 240},
                         "hashtags": {"type": "array", "minItems": 3, "maxItems": 5,
                                      "items": {"type": "string", "maxLength": 25}}}}
 
@@ -434,12 +449,25 @@ def write_copy(job, clip, ai):
     k = key(clip["text"])
     if k not in memo:
         ans = ai.ask(
-            "Write for this short clip: a catchy title of 3 to 8 words, a one-sentence caption "
-            "for the post, and 3 to 5 hashtags. Use only what is really said in the transcript. "
-            "Do not invent names, numbers or events.\n\nTranscript:\n" + clip["text"][:2500],
+            "Write the text for a short clip.\n"
+            "title: 4 to 9 words that make people curious. Say the most surprising concrete thing that "
+            "happens, not the topic.\n"
+            "caption: one short sentence, at most 15 words, for the post.\n"
+            "hashtags: 3 to 5.\n"
+            "Use only what is really said. Do not invent names, numbers or events.\n\n"
+            "Example transcript: My boss laughed at my drawing in front of everyone. Two years later "
+            "his company paid me to put it on their truck.\n"
+            "Example answer: {\"title\": \"My Boss Laughed, Then Paid Me For It\", \"caption\": "
+            "\"Never throw away the idea they laughed at.\", \"hashtags\": [\"art\", \"work\", \"comeback\"]}"
+            "\n\nTranscript: " + clip["text"][:2500] + "\nAnswer:",
             WRITE, 200)
         if not (isinstance(ans, dict) and str(ans.get("title", "")).strip()):
             return fallback_copy(clip["text"])
+        cap = str(ans.get("caption", "")).strip()
+        if len(cap) > 200 and not cap.endswith((".", "!", "?")):      # cut off in the middle
+            ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", cap)]
+            cap = cap[:ends[-1]] if ends else cap.rsplit(" ", 1)[0] + "\u2026"
+        ans["caption"] = cap
         memo[k] = ans
         save_json(path, memo)
     return memo[k]

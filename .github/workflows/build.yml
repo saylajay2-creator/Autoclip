@@ -79,6 +79,7 @@ jobs:
       - timeout-minutes: 20
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          python tests/test_choosing.py
           mkdir -p app/src/androidTest/assets out
           bash tests/make_talk.sh app/src/androidTest/assets/talk.mp4
           gradle --no-daemon -q :app:assembleRelease :app:assembleReleaseAndroidTest -Pabi=x86_64
@@ -104,3 +105,16 @@ jobs:
           cd out && git init -q && git checkout -q -b test-results && git add -A
           git -c user.name=ci -c user.email=ci@localhost commit -qm "Test results of ${{ github.sha }}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" test-results
+
+  release:
+    needs: [apk, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: AutoClip }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" AutoClip.apk -R "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "AutoClip 1.0.${{ github.run_number }}" --notes "Download AutoClip.apk below and open it on your phone."
