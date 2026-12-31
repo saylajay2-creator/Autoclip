@@ -1,0 +1,180 @@
+package app.autoclip
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Environment
+import android.os.IBinder
+import android.os.PowerManager
+import android.provider.MediaStore
+import android.system.Os
+import android.system.OsConstants
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import kotlin.concurrent.thread
+
+/** Does the long work, so it goes on with the screen off or another app open. */
+class ClipService : Service() {
+    companion object {
+        private const val WORK = 1
+        private const val DONE = 2
+        @Volatile private var stopped = false
+
+        fun download(c: Context) = c.startForegroundService(Intent(c, ClipService::class.java).setAction("download"))
+        fun clip(c: Context, video: Source, s: Settings) = c.startForegroundService(
+            Intent(c, ClipService::class.java).setAction("clip").setData(video.uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .putExtra("name", video.name).putExtra("size", video.size)
+                .putExtra("clips", s.clips).putExtra("shortest", s.shortest).putExtra("longest", s.longest)
+                .putExtra("style", s.style).putExtra("title", s.title).putExtra("small", s.small).putExtra("test", s.test))
+
+        fun stop() {
+            stopped = true
+            thread { if (Python.isStarted()) Python.getInstance().getModule("clipper").callAttr("cancel") }
+        }
+    }
+
+    private val notes by lazy { getSystemService(NotificationManager::class.java) }
+    private var shown = 0L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        notes.createNotificationChannel(NotificationChannel("work", "Progress", NotificationManager.IMPORTANCE_LOW))
+        notes.createNotificationChannel(NotificationChannel("done", "Clips ready", NotificationManager.IMPORTANCE_DEFAULT))
+        startForeground(WORK, note("Getting ready", 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        if (intent == null || Work.busy) return START_NOT_STICKY
+        stopped = false
+        Work.status.value = if (intent.action == "download") Status.Downloading(0, Models.TOTAL)
+            else Status.Working(intent.getStringExtra("name") ?: "", 1, 0f, "")
+        val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoclip:work")
+        lock.acquire(24 * 3600_000L)
+        thread {
+            val end = try {
+                if (intent.action == "download") download() else clip(intent)
+            } catch (e: Throwable) {
+                Status.Failed(e.message ?: e.toString())
+            }
+            if (lock.isHeld) lock.release()
+            Work.status.value = end
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            tell(end)
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun download(): Status {
+        Models.unpack(this)
+        Models.download(this, { stopped }) { done, total ->
+            Work.status.value = Status.Downloading(done, total)
+            update("Downloading the AI", (100 * done / total).toInt())
+        }
+        Work.ready.value = Models.ready(this)
+        return Status.Idle
+    }
+
+    private fun clip(i: Intent): Status {
+        Models.unpack(this)
+        if (!Python.isStarted()) Python.start(AndroidPlatform(this))
+        val uri = i.data ?: return Status.Failed("No video was chosen.")
+        val name = i.getStringExtra("name") ?: "video"
+        val pfd = try {
+            contentResolver.openFileDescriptor(uri, "r") ?: throw IOException()
+        } catch (_: Exception) {
+            return Status.Failed("Android won't let me open that video any more. Choose it again.")
+        }
+        var copy: File? = null
+        val result = pfd.use {
+            val direct = try { Os.lseek(pfd.fileDescriptor, 0, OsConstants.SEEK_SET); true } catch (_: Exception) { false }
+            if (!direct) {   // a cloud file: it has to be on the phone first
+                copy = File(cacheDir, "video").also { f ->
+                    contentResolver.openInputStream(uri)!!.use { s -> f.outputStream().use { s.copyTo(it) } }
+                }
+            }
+            val bin = applicationInfo.nativeLibraryDir
+            val cfg = JSONObject()
+                .put("home", filesDir.path).put("path", copy?.path ?: "").put("fd", if (direct) pfd.fd else -1)
+                .put("name", name).put("size", i.getLongExtra("size", 0))
+                .put("ffmpeg", "$bin/libffmpeg.so").put("ffprobe", "$bin/libffprobe.so")
+                .put("whisper", "$bin/libwhisper.so").put("llama", "$bin/libllama.so")
+                .put("clips", i.getIntExtra("clips", 5)).put("shortest", i.getIntExtra("shortest", 25))
+                .put("longest", i.getIntExtra("longest", 60)).put("style", i.getStringExtra("style"))
+                .put("title", i.getBooleanExtra("title", true)).put("small", i.getBooleanExtra("small", false))
+                .put("minutes", if (i.getBooleanExtra("test", false)) 5 else 0)
+                .put("threads", 4)
+            val answer = Python.getInstance().getModule("clipper").callAttr("main", cfg.toString(), Listener(name)).toString()
+            JSONObject(answer)
+        }
+        copy?.delete()
+        return when {
+            result.has("clips") -> Status.Finished(result.getJSONArray("clips").length())
+            result.has("cancelled") -> Status.Idle
+            else -> Status.Failed(result.optString("error", "Something went wrong."))
+        }
+    }
+
+    /** Called from the Python engine. */
+    inner class Listener(private val video: String) {
+        fun onProgress(step: Int, fraction: Double, text: String) {
+            Work.status.value = Status.Working(video, step, fraction.toFloat(), text)
+            update(steps[step - 1], (fraction * 100).toInt())
+        }
+
+        fun onClip(json: String): String {
+            val o = JSONObject(json)
+            val file = File(o.getString("file"))
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/AutoClip")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("Couldn't save to the gallery.")
+            contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+            contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+            file.delete()
+            Clips.add(this@ClipService, Clip(uri.toString(), o.getString("title"), o.getString("caption"),
+                o.getString("hashtags"), o.getDouble("start"), o.getDouble("duration"), video))
+            return uri.toString()
+        }
+    }
+
+    private fun open() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private fun note(text: String, percent: Int) = Notification.Builder(this, "work")
+        .setSmallIcon(R.drawable.ic_note).setContentTitle(text).setOngoing(true).setOnlyAlertOnce(true)
+        .setContentText("$percent%").setProgress(100, percent, false).setContentIntent(open()).build()
+
+    private fun update(text: String, percent: Int) {
+        val now = System.currentTimeMillis()
+        if (now - shown < 1000) return
+        shown = now
+        notes.notify(WORK, note(text, percent))
+    }
+
+    private fun tell(end: Status) {
+        val text = when (end) {
+            is Status.Finished -> if (end.count == 1) "1 clip is ready" else "${end.count} clips are ready"
+            is Status.Failed -> "AutoClip stopped. Tap to see why."
+            else -> return
+        }
+        notes.notify(DONE, Notification.Builder(this, "done").setSmallIcon(R.drawable.ic_note)
+            .setContentTitle(text).setAutoCancel(true).setContentIntent(open()).build())
+    }
+}
+
+val steps = listOf("Taking out the audio", "Listening to the video", "Finding the best moments",
+    "Writing titles", "Making the clips")

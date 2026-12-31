@@ -8,8 +8,8 @@ WORK=$ROOT/native/work/$ABI; PFX=$WORK/prefix; OUT=$ROOT/app/src/main/jniLibs/$A
 TC=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
 JOBS=$(nproc)
 case $ABI in
-  arm64-v8a) TRIPLE=aarch64-linux-android; CPU=aarch64 ;;
-  x86_64)    TRIPLE=x86_64-linux-android;  CPU=x86_64 ;;
+  arm64-v8a) TRIPLE=aarch64-linux-android; CPU=aarch64; ASS_ASM= ;;
+  x86_64)    TRIPLE=x86_64-linux-android;  CPU=x86_64; ASS_ASM=-Dasm=disabled ;;   # its nasm check rejects PIE
   *) echo "unknown ABI $ABI"; exit 1 ;;
 esac
 export CC=$TC/$TRIPLE$API-clang CXX=$TC/$TRIPLE$API-clang++ AR=$TC/llvm-ar RANLIB=$TC/llvm-ranlib STRIP=$TC/llvm-strip NM=$TC/llvm-nm
@@ -65,7 +65,7 @@ mes fribidi -Ddocs=false -Dtests=false -Dbin=false
 get harfbuzz harfbuzz/harfbuzz 10.4.0
 mes harfbuzz -Dauto_features=disabled -Dfreetype=enabled -Dtests=disabled -Ddocs=disabled -Dutilities=disabled
 get libass libass/libass 0.17.4
-mes libass -Dfontconfig=disabled -Drequire-system-font-provider=false -Dlibunibreak=disabled
+mes libass -Dfontconfig=disabled -Drequire-system-font-provider=false -Dlibunibreak=disabled $ASS_ASM
 get dav1d videolan/dav1d 1.5.1
 mes dav1d -Denable_tools=false -Denable_tests=false
 done_

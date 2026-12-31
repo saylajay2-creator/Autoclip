@@ -1,0 +1,446 @@
+package app.autoclip
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val Ink = Color(0xFF101114)
+private val Panel = Color(0xFF1C1E23)
+private val Line = Color(0xFF383B43)
+private val Paper = Color(0xFFF4F1EA)
+private val Quiet = Color(0xFFA9ABB3)
+private val Marker = Color(0xFFFFE500)
+private val Round = RoundedCornerShape(14.dp)
+
+class MainActivity : ComponentActivity() {
+    private val picked = mutableStateOf<Source?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) take(intent)
+        else savedInstanceState.getString("video")?.let { picked.value = describe(this, Uri.parse(it)) }
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Marker, onPrimary = Ink, background = Ink,
+                onBackground = Paper, surface = Panel, onSurface = Paper, onSurfaceVariant = Quiet, outline = Line)) {
+                Surface(Modifier.fillMaxSize(), color = Ink, contentColor = Paper) { Screen(picked) }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); take(intent) }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        picked.value?.let { outState.putString("video", it.uri.toString()) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun take(i: Intent?) {
+        if (i?.action == Intent.ACTION_SEND)
+            i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { picked.value = describe(this, it) }
+    }
+}
+
+@Composable
+private fun Screen(picked: MutableState<Source?>) {
+    val c = LocalContext.current
+    val status by Work.status.collectAsStateWithLifecycle()
+    val ready by Work.ready.collectAsStateWithLifecycle()
+    val clips by Clips.all.collectAsStateWithLifecycle()
+    var tab by remember { mutableIntStateOf(0) }
+    val askNotes = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(status) {
+        if (status is Status.Finished) { tab = 1 }
+    }
+    BackHandler(tab == 1) { tab = 0 }
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        Box(Modifier.weight(1f)) {
+            val s = status
+            when {
+                tab == 1 -> ClipList(clips)
+                s is Status.Downloading -> Downloading(s)
+                s is Status.Working -> Working(s)
+                !ready -> Setup(s) {
+                    if (Build.VERSION.SDK_INT >= 33) askNotes.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    ClipService.download(c)
+                }
+                else -> Make(picked, s)
+            }
+        }
+        HorizontalDivider(color = Line)
+        Row(Modifier.fillMaxWidth()) {
+            Tab("Make", tab == 0, Modifier.weight(1f)) { tab = 0 }
+            Tab(if (clips.isEmpty()) "Clips" else "Clips (${clips.size})", tab == 1, Modifier.weight(1f)) {
+                tab = 1
+                if (Work.status.value is Status.Finished) Work.status.value = Status.Idle
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tab(text: String, on: Boolean, m: Modifier, go: () -> Unit) {
+    Box(m.height(56.dp).selectable(on, role = Role.Tab, onClick = go), Alignment.Center) {
+        Text(text, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (on) Marker else Quiet)
+    }
+}
+
+/** Headings look like the captions the app makes: heavy letters, one word marked. */
+@Composable
+private fun Headline(before: String, marked: String, after: String = "") {
+    val c = LocalContext.current
+    val anton = remember { FontFamily(Font("Anton-Regular.ttf", c.assets)) }
+    val style = TextStyle(fontFamily = anton, fontSize = 34.sp, lineHeight = 44.sp)
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
+        before.split(" ").filter { it.isNotEmpty() }.forEach { Text(it, style = style) }
+        Text(marked, style = style, color = Ink, modifier = Modifier.background(Marker).padding(horizontal = 8.dp))
+        after.split(" ").filter { it.isNotEmpty() }.forEach { Text(it, style = style) }
+    }
+}
+
+@Composable
+private fun Body(text: String, m: Modifier = Modifier, color: Color = Quiet) =
+    Text(text, m, color = color, fontSize = 15.sp, lineHeight = 22.sp)
+
+@Composable
+private fun Big(text: String, enabled: Boolean = true, go: () -> Unit) {
+    Button(go, Modifier.fillMaxWidth().height(56.dp), enabled = enabled, shape = Round,
+        colors = ButtonDefaults.buttonColors(containerColor = Marker, contentColor = Ink,
+            disabledContainerColor = Panel, disabledContentColor = Quiet)) {
+        Text(text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun Problem(text: String) {
+    Column(Modifier.fillMaxWidth().clip(Round).background(Color(0xFF3A1D1D)).padding(16.dp)) {
+        Text("It stopped", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Spacer(Modifier.height(4.dp))
+        Body(text, color = Paper)
+    }
+}
+
+@Composable
+private fun Page(content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+    verticalArrangement = Arrangement.spacedBy(20.dp), content = content)
+
+// ------------------------------------------------------------------ first start
+@Composable
+private fun Setup(s: Status, go: () -> Unit) = Page {
+    Spacer(Modifier.height(24.dp))
+    Headline("Long video in, short", "clips", "out")
+    Body("AutoClip finds the best moments, adds word-by-word subtitles and a title, and saves vertical clips to your gallery.")
+    Body("First it needs its AI: one download of about 1.4 GB, best on Wi-Fi. After that it works with no internet, and your videos never leave this phone.")
+    if (s is Status.Failed) Problem(s.message)
+    Big("Download the AI", go = go)
+}
+
+@Composable
+private fun Downloading(s: Status.Downloading) = Page {
+    Spacer(Modifier.height(24.dp))
+    Headline("Getting the", "AI", "ready")
+    Bar(s.done.toFloat() / s.total)
+    Body("%.2f of %.2f GB".format(s.done / 1e9, s.total / 1e9))
+    Body("You can use other apps. If the internet drops, it continues where it stopped.")
+    Ghost("Stop") { ClipService.stop() }
+}
+
+@Composable
+private fun Bar(f: Float) = LinearProgressIndicator({ f }, Modifier.fillMaxWidth().height(10.dp).clip(Round),
+    color = Marker, trackColor = Panel, gapSize = 0.dp, drawStopIndicator = {})
+
+@Composable
+private fun Ghost(text: String, m: Modifier = Modifier.fillMaxWidth(), go: () -> Unit) =
+    OutlinedButton(go, m.heightIn(min = 48.dp), shape = Round, border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = Paper)) { Text(text, fontSize = 15.sp, maxLines = 1) }
+
+// ------------------------------------------------------------------ make
+@Composable
+private fun Make(picked: MutableState<Source?>, status: Status) {
+    val c = LocalContext.current
+    var set by remember { mutableStateOf(Settings.load(c)) }
+    fun change(n: Settings) { set = n; n.save(c) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try { c.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) { }
+            picked.value = describe(c, uri)
+            if (Work.status.value is Status.Failed) Work.status.value = Status.Idle
+        }
+    }
+    val video = picked.value
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp)) {
+            Headline("Make", "clips")
+            if (status is Status.Failed) Problem(status.message)
+            VideoBox(video) { pick.launch(arrayOf("video/*")) }
+            Choice("How many clips", listOf(3 to "3", 5 to "5", 8 to "8", 12 to "12"), set.clips) { change(set.copy(clips = it)) }
+            Choice("Clip length", listOf(15 to "15-30 s", 25 to "25-60 s", 45 to "45-90 s"), set.shortest) {
+                change(set.copy(shortest = it, longest = mapOf(15 to 30, 25 to 60, 45 to 90)[it]!!))
+            }
+            Looks(set.style) { change(set.copy(style = it)) }
+            Column {
+                Switchy("Show the title on the video", null, set.title) { change(set.copy(title = it)) }
+                Switchy("Faster, smaller clips", "720p instead of 1080p", set.small) { change(set.copy(small = it)) }
+                Switchy("Quick test", "Only use the first 5 minutes", set.test) { change(set.copy(test = it)) }
+            }
+        }
+        Box(Modifier.padding(20.dp, 12.dp)) {
+            Big(if (video == null) "Choose a video first" else "Make clips", video != null) {
+                video?.let { ClipService.clip(c, it, set) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoBox(video: Source?, go: () -> Unit) {
+    val c = LocalContext.current
+    val look by produceState<Pair<Bitmap?, String>>(null to "", video) {
+        value = if (video == null) null to "" else withContext(Dispatchers.IO) { peek(c, video.uri) }
+    }
+    Column(Modifier.fillMaxWidth().clip(Round).background(Panel).clickable(role = Role.Button, onClick = go)) {
+        if (video == null) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 40.dp, horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Image(painterResource(R.drawable.ic_front), null, Modifier.size(96.dp))
+                Text("Choose a video", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Body("English podcasts, interviews and talks work best")
+            }
+        } else {
+            look.first?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxWidth().aspectRatio(16f / 9), contentScale = ContentScale.Crop) }
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(video.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (look.second.isNotEmpty()) Body(look.second)
+                }
+                Text("Change", color = Marker, fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp))
+            }
+        }
+    }
+}
+
+private fun peek(c: Context, uri: Uri): Pair<Bitmap?, String> {
+    val r = MediaMetadataRetriever()
+    return try {
+        r.setDataSource(c, uri)
+        val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+        r.getScaledFrameAtTime(ms * 200, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 720, 720) to clock(ms / 1000.0)
+    } catch (_: Exception) { null to "" } finally { r.release() }
+}
+
+@Composable
+private fun <T> Choice(label: String, options: List<Pair<T, String>>, now: T, set: (T) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(label, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (v, text) ->
+                val on = v == now
+                Box(Modifier.weight(1f).height(48.dp).clip(Round).background(if (on) Paper else Panel)
+                    .selectable(on, role = Role.RadioButton) { set(v) }, Alignment.Center) {
+                    Text(text, color = if (on) Ink else Paper, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+/** Little drawings of what each look does to a wide video. */
+@Composable
+private fun Looks(now: String, set: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Look", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((id, name, share) in listOf(Triple("blur", "Blurred edges", 0.42f), Triple("full", "Whole picture", 0.32f), Triple("center", "Fill screen", 1f))) {
+                val on = id == now
+                Column(Modifier.weight(1f).clip(Round).background(Panel)
+                    .border(2.dp, if (on) Marker else Color.Transparent, Round)
+                    .selectable(on, role = Role.RadioButton) { set(id) }.padding(vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(45.dp, 80.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF4A4E58)), Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().fillMaxHeight(share).background(Color(0xFF8FA3B8)))
+                        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).size(26.dp, 5.dp).background(Marker))
+                    }
+                    Text(name, fontSize = 13.sp, color = if (on) Paper else Quiet, textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Switchy(text: String, more: String?, on: Boolean, set: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = set).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(text, fontSize = 16.sp)
+            if (more != null) Body(more)
+        }
+        Switch(on, null, colors = SwitchDefaults.colors(checkedTrackColor = Marker, checkedThumbColor = Ink,
+            uncheckedTrackColor = Panel, uncheckedBorderColor = Line, uncheckedThumbColor = Quiet))
+    }
+}
+
+// ------------------------------------------------------------------ working
+@Composable
+private fun Working(s: Status.Working) = Page {
+    val c = LocalContext.current
+    Headline("Working on your", "clips")
+    Text(s.video, color = Quiet, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        steps.forEachIndexed { i, name ->
+            val n = i + 1
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row {
+                    Text(name, Modifier.weight(1f), fontSize = 17.sp, color = if (n == s.step) Paper else Quiet,
+                        fontWeight = if (n == s.step) FontWeight.Bold else FontWeight.Normal)
+                    Text(if (n < s.step) "Done" else if (n == s.step) "${(s.fraction * 100).toInt()}%" else "",
+                        fontSize = 15.sp, color = if (n == s.step) Marker else Quiet)
+                }
+                if (n == s.step) {
+                    Bar(s.fraction)
+                    if (s.note.isNotEmpty()) Body(s.note.replaceFirstChar { it.uppercase() })
+                }
+            }
+        }
+    }
+    Body("You can turn the screen off or use other apps. Keep the phone charging and somewhere cool.")
+    if (!allowed(c)) {
+        Column(Modifier.fillMaxWidth().clip(Round).background(Panel).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Body("This phone may close AutoClip to save battery. Let it run in the background so long videos can finish.", color = Paper)
+            Ghost("Allow background running") { askBattery(c) }
+        }
+    }
+    Ghost("Stop") { ClipService.stop() }
+    Body("If you stop, the finished parts are kept. Start the same video again to continue.")
+}
+
+private fun allowed(c: Context) = c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
+
+@SuppressLint("BatteryLife")
+private fun askBattery(c: Context) {
+    try {
+        c.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${c.packageName}")))
+    } catch (_: Exception) {
+        c.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${c.packageName}")))
+    }
+}
+
+// ------------------------------------------------------------------ clips
+@Composable
+private fun ClipList(clips: List<Clip>) {
+    if (clips.isEmpty()) {
+        Page {
+            Headline("Your", "clips")
+            Body("Nothing here yet. Clips you make show up here and in your gallery, in the AutoClip album.")
+        }
+        return
+    }
+    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { Headline("Your", "clips") }
+        items(clips, key = { it.uri }) { ClipCard(it) }
+    }
+}
+
+@Composable
+private fun ClipCard(clip: Clip) {
+    val c = LocalContext.current
+    val uri = remember(clip.uri) { Uri.parse(clip.uri) }
+    val thumb by produceState<Bitmap?>(null, clip.uri) { value = withContext(Dispatchers.IO) { peek(c, uri).first } }
+    Column(Modifier.fillMaxWidth().clip(Round).background(Panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(Modifier.size(84.dp, 149.dp).clip(RoundedCornerShape(8.dp)).background(Line)
+                .clickable(onClickLabel = "Play") { play(c, uri) }) {
+                thumb?.let { Image(it.asImageBitmap(), "Preview", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                Text(clock(clip.duration), Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Ink).padding(horizontal = 5.dp), fontSize = 12.sp)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(clip.title, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
+                Text(clip.post, fontSize = 14.sp, lineHeight = 20.sp, color = Quiet, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                Text("From ${clock(clip.start)} in ${clip.video}", fontSize = 13.sp, color = Quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Ghost("Play", Modifier.weight(1f)) { play(c, uri) }
+            Ghost("Share", Modifier.weight(1f)) {
+                val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                send.clipData = ClipData.newRawUri(null, uri)
+                c.startActivity(Intent.createChooser(send, null))
+            }
+            Ghost("Copy text", Modifier.weight(1.2f)) {
+                c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Caption", clip.post))
+                Toast.makeText(c, "Caption copied", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+}
+
+private fun play(c: Context, uri: Uri) {
+    val there = try {
+        c.contentResolver.query(uri, arrayOf(MediaStore.Video.Media._ID), null, null, null)?.use { it.count > 0 } ?: false
+    } catch (_: Exception) { false }
+    if (!there) {
+        Clips.all.value.find { it.uri == uri.toString() }?.let { Clips.forget(c, it) }
+        Toast.makeText(c, "That clip was deleted from the gallery", Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    } catch (_: Exception) {
+        Toast.makeText(c, "No video player found. Open the clip from your gallery.", Toast.LENGTH_LONG).show()
+    }
+}

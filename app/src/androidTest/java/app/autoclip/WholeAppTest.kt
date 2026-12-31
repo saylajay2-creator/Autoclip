@@ -1,0 +1,95 @@
+package app.autoclip
+
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/** Uses the app like a person: downloads the AI, picks a video, makes clips, looks at them. */
+@RunWith(AndroidJUnit4::class)
+class WholeAppTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val device = UiDevice.getInstance(inst)
+    private val app = inst.targetContext
+    private val out = File(app.getExternalFilesDir(null), "test").apply { mkdirs() }
+
+    private fun shot(name: String) { Thread.sleep(700); device.takeScreenshot(File(out, "$name.png")) }
+
+    private fun open(video: Uri?) {
+        val i = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (video != null) i.setAction(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, video)
+        app.startActivity(i)
+        device.wait(Until.hasObject(By.pkg(app.packageName)), 20_000)
+    }
+
+    private fun tap(text: String) {
+        val o = device.wait(Until.findObject(By.text(text)), 15_000) ?: run { shot("missing"); throw AssertionError("no '$text'") }
+        o.click()
+    }
+
+    @Test fun makesClips() {
+        open(null)
+        shot("1-first-start")
+        if (!Work.ready.value) {
+            tap("Download the AI")
+            device.wait(Until.findObject(By.text("Allow")), 4_000)?.click()
+            Thread.sleep(4_000)
+            shot("2-download")
+            val end = System.currentTimeMillis() + 15 * 60_000
+            while (!Work.ready.value) {
+                (Work.status.value as? Status.Failed)?.let { fail(it.message) }
+                assertTrue("download too slow", System.currentTimeMillis() < end)
+                Thread.sleep(1000)
+            }
+        }
+        shot("3-ready")
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "Test talk.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        }
+        val uri = app.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
+        app.contentResolver.openOutputStream(uri)!!.use { o ->
+            inst.context.assets.open("talk.mp4").use { it.copyTo(o) }
+        }
+        open(uri)
+        Thread.sleep(2500)
+        tap("3")
+        shot("4-chosen")
+        tap("Make clips")
+        val seen = mutableSetOf<Int>()
+        val log = StringBuilder()
+        val t0 = System.currentTimeMillis()
+        while (true) {
+            val s = Work.status.value
+            if (s is Status.Failed) { shot("failed"); File(out, "log.txt").writeText("$log\nFAILED ${s.message}"); fail(s.message) }
+            if (s is Status.Finished) break
+            if (s is Status.Working && seen.add(s.step)) {
+                log.append("${(System.currentTimeMillis() - t0) / 1000}s step ${s.step}\n")
+                shot("5-step${s.step}")
+            }
+            assertTrue("took over 40 minutes", System.currentTimeMillis() - t0 < 40 * 60_000)
+            Thread.sleep(300)
+        }
+        log.append("${(System.currentTimeMillis() - t0) / 1000}s finished\n")
+        Thread.sleep(2500)
+        shot("6-clips")
+        assertTrue(Clips.all.value.isNotEmpty())
+        Clips.all.value.forEachIndexed { n, c ->
+            log.append("\n${c.start} ${c.duration}\n${c.title}\n${c.post}\n")
+            app.contentResolver.openInputStream(Uri.parse(c.uri))!!.use { i -> File(out, "clip$n.mp4").outputStream().use { i.copyTo(it) } }
+        }
+        File(app.filesDir, "work").walk().filter { it.name.startsWith("rough") || it.name == "ratings.json" || it.name == "ai.log" }
+            .forEach { it.copyTo(File(out, it.name), true) }
+        File(out, "log.txt").writeText(log.toString())
+    }
+}

@@ -1,0 +1,200 @@
+package app.autoclip
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Clips.load(this)
+        Work.ready.value = Models.ready(this)
+    }
+}
+
+data class Settings(
+    val clips: Int = 5, val shortest: Int = 25, val longest: Int = 60, val style: String = "blur",
+    val title: Boolean = true, val small: Boolean = false, val test: Boolean = false,
+) {
+    fun save(c: Context) = prefs(c).edit().putInt("clips", clips).putInt("shortest", shortest)
+        .putInt("longest", longest).putString("style", style).putBoolean("title", title)
+        .putBoolean("small", small).putBoolean("test", test).apply()
+
+    companion object {
+        private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        fun load(c: Context) = prefs(c).run {
+            Settings(getInt("clips", 5), getInt("shortest", 25), getInt("longest", 60),
+                getString("style", "blur")!!, getBoolean("title", true), getBoolean("small", false),
+                getBoolean("test", false))
+        }
+    }
+}
+
+data class Clip(
+    val uri: String, val title: String, val caption: String, val hashtags: String,
+    val start: Double, val duration: Double, val video: String,
+) {
+    val post get() = listOf(caption, hashtags).filter { it.isNotBlank() }.joinToString("\n\n")
+}
+
+/** What the app is doing right now. The service writes it, the screen reads it. */
+sealed interface Status {
+    data object Idle : Status
+    data class Downloading(val done: Long, val total: Long) : Status
+    data class Working(val video: String, val step: Int, val fraction: Float, val note: String) : Status
+    data class Finished(val count: Int) : Status
+    data class Failed(val message: String) : Status
+}
+
+object Work {
+    val status = MutableStateFlow<Status>(Status.Idle)
+    val ready = MutableStateFlow(false)
+    val busy get() = status.value is Status.Working || status.value is Status.Downloading
+}
+
+/** The finished clips, newest first. The videos themselves live in the phone's gallery. */
+object Clips {
+    val all = MutableStateFlow<List<Clip>>(emptyList())
+    private fun file(c: Context) = File(c.filesDir, "clips.json")
+
+    fun load(c: Context) {
+        all.value = try {
+            val a = JSONArray(file(c).readText())
+            List(a.length()) { i -> a.getJSONObject(i).run {
+                Clip(getString("uri"), getString("title"), getString("caption"), getString("hashtags"),
+                    getDouble("start"), getDouble("duration"), getString("video"))
+            } }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun add(c: Context, clip: Clip) = save(c, listOf(clip) + all.value)
+    fun forget(c: Context, clip: Clip) = save(c, all.value - clip)
+
+    @Synchronized private fun save(c: Context, list: List<Clip>) {
+        all.value = list
+        val a = JSONArray()
+        list.forEach { a.put(JSONObject().put("uri", it.uri).put("title", it.title).put("caption", it.caption)
+            .put("hashtags", it.hashtags).put("start", it.start).put("duration", it.duration).put("video", it.video)) }
+        val tmp = File(c.filesDir, "clips.tmp")
+        tmp.writeText(a.toString())
+        tmp.renameTo(file(c))
+    }
+}
+
+/** The AI models: downloaded once, then everything works offline. */
+object Models {
+    private class Model(val name: String, val url: String, val leastMb: Int)
+
+    private const val HF = "https://huggingface.co"
+    private val list = listOf(
+        Model("ggml-base.en-q5_1.bin", "$HF/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin", 50),
+        Model("ggml-small.en-q5_1.bin", "$HF/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin", 170),
+        Model("qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            "$HF/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf", 1000),
+    )
+    const val TOTAL = 1_370_000_000L
+
+    fun folder(c: Context) = File(c.filesDir, "models").apply { mkdirs() }
+    fun ready(c: Context) = list.all { File(folder(c), it.name).exists() }
+
+    /** The small files that come inside the app itself. */
+    fun unpack(c: Context) {
+        val fonts = File(c.filesDir, "fonts").apply { mkdirs() }
+        for ((asset, target) in listOf("Anton-Regular.ttf" to File(fonts, "Anton-Regular.ttf"),
+            "silero-vad.bin" to File(folder(c), "silero-vad.bin"))) {
+            if (target.exists()) continue
+            val tmp = File(target.path + ".part")
+            c.assets.open(asset).use { i -> tmp.outputStream().use { i.copyTo(it) } }
+            tmp.renameTo(target)
+        }
+    }
+
+    fun download(c: Context, stopped: () -> Boolean, progress: (Long, Long) -> Unit) {
+        val dir = folder(c)
+        val have = dir.listFiles().orEmpty().sumOf { it.length() }
+        if (dir.usableSpace < TOTAL - have + 1_500_000_000L)
+            throw IOException("Not enough free storage. Free up about 3 GB and try again.")
+        var before = 0L
+        for (m in list) {
+            val target = File(dir, m.name)
+            if (!target.exists()) fetch(m, target, stopped) { progress(before + it, TOTAL) }
+            before += target.length()
+            progress(before, TOTAL)
+        }
+    }
+
+    private fun fetch(m: Model, target: File, stopped: () -> Boolean, progress: (Long) -> Unit) {
+        val part = File(target.path + ".part")
+        var tries = 0
+        while (true) {
+            if (stopped()) return
+            val from = part.length()
+            try {
+                val con = URL(m.url).openConnection() as HttpURLConnection
+                con.connectTimeout = 20_000
+                con.readTimeout = 30_000
+                if (from > 0) con.setRequestProperty("Range", "bytes=$from-")
+                val code = con.responseCode
+                if (code != 200 && code != 206 && code != 416) throw IOException("The download site answered $code.")
+                val resume = code == 206
+                val full = if (code == 416) from else con.contentLengthLong + if (resume) from else 0
+                if (code != 416) con.inputStream.use { input ->
+                    RandomAccessFile(part, "rw").use { out ->
+                        if (resume) out.seek(from) else out.setLength(0)
+                        val buf = ByteArray(1 shl 17)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            tries = 0
+                            if (stopped()) return
+                            progress(out.filePointer)
+                        }
+                    }
+                }
+                con.disconnect()
+                if (part.length() < full) throw IOException("The connection dropped.")
+                if (part.length() < m.leastMb * 1_000_000L) {
+                    part.delete()
+                    throw IOException("${m.name} came down incomplete.")
+                }
+                part.renameTo(target)
+                return
+            } catch (e: IOException) {
+                if (++tries >= 6) throw IOException("The download stopped. Check your internet and tap Download again; " +
+                    "it continues where it stopped. (${e.message})")
+                Thread.sleep(2000L * tries)
+            }
+        }
+    }
+}
+
+data class Source(val uri: Uri, val name: String, val size: Long)
+
+fun describe(c: Context, uri: Uri): Source {
+    var name = "video"
+    var size = 0L
+    try {
+        c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst()) {
+                name = it.getString(0) ?: name
+                size = it.getLong(1)
+            }
+        }
+    } catch (_: Exception) { }
+    return Source(uri, name, size)
+}
+
+fun clock(seconds: Double): String {
+    val t = seconds.toLong()
+    return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t % 3600 / 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
+}

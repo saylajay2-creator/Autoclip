@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -37,3 +37,61 @@ jobs:
             app/src/main/jniLibs
             app/src/main/assets/silero-vad.bin
           retention-days: 3
+
+  apk:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-arm64-v8a, path: app/src/main }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: |
+          gradle --no-daemon -q :app:assembleRelease -Pabi=arm64-v8a -Pbuild=${{ github.run_number }}
+          cp app/build/outputs/apk/release/app-release.apk AutoClip.apk
+          ls -la AutoClip.apk
+          $ANDROID_HOME/build-tools/35.0.0/apksigner verify --print-certs AutoClip.apk | head -3
+          unzip -l AutoClip.apk | grep "lib/"
+      - uses: actions/upload-artifact@v4
+        with: { name: AutoClip, path: AutoClip.apk, retention-days: 14 }
+
+  test:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: native-x86_64, path: app/src/main }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          mkdir -p app/src/androidTest/assets out
+          bash tests/make_talk.sh app/src/androidTest/assets/talk.mp4
+          gradle --no-daemon -q :app:assembleRelease :app:assembleReleaseAndroidTest -Pabi=x86_64
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: x86_64
+          profile: pixel_5
+          cores: 4
+          ram-size: 6144M
+          disk-size: 12G
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash tests/on_emulator.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: test-results, path: out, retention-days: 7 }
