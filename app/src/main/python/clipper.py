@@ -613,7 +613,7 @@ def tagalog_copy(clip, ai):
     n = n - 1 if isinstance(n, int) and 0 < n <= len(lines) else 0
     title = lines[n]
     rest = [x for x in lines if x != title]
-    more = rest[0] + "." if rest else " ".join(clip["text"].split()[:14]).strip(" ,.") + "\u2026"
+    more = rest[0] + ("" if rest[0][-1] in ".!?" else ".") if rest else " ".join(clip["text"].split()[:14]).strip(" ,.") + "\u2026"
     return {"title": title[:1].upper() + title[1:], "caption": more[:1].upper() + more[1:],
             "hashtags": ans.get("hashtags") or ["pinoy", "tagalog", "fyp"]}
 
