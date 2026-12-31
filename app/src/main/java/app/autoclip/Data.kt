@@ -1,8 +1,10 @@
 package app.autoclip
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
@@ -18,6 +20,7 @@ class App : Application() {
         super.onCreate()
         Clips.load(this)
         Report.load(this)
+        Pending.load(this)
         Work.ready.value = Models.ready(this)
     }
 }
@@ -25,17 +28,19 @@ class App : Application() {
 data class Settings(
     val clips: Int = 5, val shortest: Int = 25, val longest: Int = 60, val style: String = "blur",
     val title: Boolean = true, val small: Boolean = false, val test: Boolean = false,
+    val place: String = "normal", val chip: Boolean = true,
 ) {
     fun save(c: Context) = prefs(c).edit().putInt("clips", clips).putInt("shortest", shortest)
         .putInt("longest", longest).putString("style", style).putBoolean("title", title)
-        .putBoolean("small", small).putBoolean("test", test).apply()
+        .putBoolean("small", small).putBoolean("test", test)
+        .putString("place", place).putBoolean("chip", chip).apply()
 
     companion object {
         private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
         fun load(c: Context) = prefs(c).run {
             Settings(getInt("clips", 5), getInt("shortest", 25), getInt("longest", 60),
                 getString("style", "blur")!!, getBoolean("title", true), getBoolean("small", false),
-                getBoolean("test", false))
+                getBoolean("test", false), getString("place", "normal")!!, getBoolean("chip", true))
         }
     }
 }
@@ -45,6 +50,40 @@ data class Clip(
     val start: Double, val duration: Double, val video: String,
 ) {
     val post get() = listOf(caption, hashtags).filter { it.isNotBlank() }.joinToString("\n\n")
+}
+
+/** The video being worked on, remembered so that it can go on after the phone has closed the app. */
+object Pending {
+    val left = MutableStateFlow<Source?>(null)      // set only when a run was cut off
+    private fun prefs(c: Context) = c.getSharedPreferences("pending", Context.MODE_PRIVATE)
+    fun closed(c: Context) = prefs(c).getInt("closed", 0)
+    fun why(c: Context) = prefs(c).getString("why", "") ?: ""
+
+    fun begin(c: Context, s: Source) {
+        left.value = null
+        prefs(c).run {
+            val same = getString("uri", null) == s.uri.toString()
+            edit().putString("uri", s.uri.toString()).putString("name", s.name).putLong("size", s.size)
+                .putInt("closed", if (same) getInt("closed", 0) else 0)
+                .putString("why", if (same) getString("why", "") else "").commit()
+        }
+    }
+
+    fun end(c: Context) {
+        left.value = null
+        prefs(c).edit().clear().commit()
+    }
+
+    /** A remembered video at app start means that the phone closed the app in the middle. */
+    fun load(c: Context) {
+        val uri = prefs(c).getString("uri", null) ?: return
+        val why = if (Build.VERSION.SDK_INT >= 30) try {
+            c.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 1).firstOrNull()
+                ?.let { "code ${it.reason}.${it.status} ${it.description ?: ""}".trim().take(90) } ?: ""
+        } catch (_: Exception) { "" } else ""
+        prefs(c).edit().putInt("closed", closed(c) + 1).putString("why", why).commit()
+        left.value = Source(Uri.parse(uri), prefs(c).getString("name", "video")!!, prefs(c).getLong("size", 0))
+    }
 }
 
 /** What the app is doing right now. The service writes it, the screen reads it. */

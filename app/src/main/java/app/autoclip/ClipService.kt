@@ -40,7 +40,8 @@ class ClipService : Service() {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 .putExtra("name", video.name).putExtra("size", video.size)
                 .putExtra("clips", s.clips).putExtra("shortest", s.shortest).putExtra("longest", s.longest)
-                .putExtra("style", s.style).putExtra("title", s.title).putExtra("small", s.small).putExtra("test", s.test))
+                .putExtra("style", s.style).putExtra("title", s.title).putExtra("small", s.small).putExtra("test", s.test)
+                .putExtra("place", s.place).putExtra("chip", s.chip))
 
         fun stop() {
             stopped = true
@@ -56,8 +57,21 @@ class ClipService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         notes.createNotificationChannel(NotificationChannel("work", "Progress", NotificationManager.IMPORTANCE_LOW))
         notes.createNotificationChannel(NotificationChannel("done", "Clips ready", NotificationManager.IMPORTANCE_DEFAULT))
-        startForeground(WORK, note("Getting ready", 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        if (intent == null || Work.busy) return START_NOT_STICKY
+        val again = flags and START_FLAG_REDELIVERY != 0      // Android restarted us after closing the app
+        if (intent == null || again && Pending.closed(this) > 8) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            startForeground(WORK, note("Getting ready", 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } catch (e: Exception) {        // some phones forbid restarting; the app then offers Continue
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (Work.busy) return START_REDELIVER_INTENT
+        if (intent.action == "clip") intent.data?.let {
+            Pending.begin(this, Source(it, intent.getStringExtra("name") ?: "video", intent.getLongExtra("size", 0)))
+        }
         stopped = false
         Work.status.value = if (intent.action == "download") Status.Downloading(0, Models.TOTAL)
             else Status.Working(intent.getStringExtra("name") ?: "", 1, 0f, "")
@@ -70,12 +84,13 @@ class ClipService : Service() {
                 Status.Failed(e.message ?: e.toString())
             }
             if (lock.isHeld) lock.release()
+            if (intent.action == "clip") Pending.end(this)
             Work.status.value = end
             stopForeground(STOP_FOREGROUND_REMOVE)
             tell(end)
             stopSelf()
         }
-        return START_NOT_STICKY
+        return START_REDELIVER_INTENT
     }
 
     private fun download(): Status {
@@ -116,7 +131,8 @@ class ClipService : Service() {
                 .put("longest", i.getIntExtra("longest", 60)).put("style", i.getStringExtra("style"))
                 .put("title", i.getBooleanExtra("title", true)).put("small", i.getBooleanExtra("small", false))
                 .put("minutes", if (i.getBooleanExtra("test", false)) 5 else 0)
-                .put("threads", 4)
+                .put("threads", 4).put("place", i.getStringExtra("place") ?: "normal")
+                .put("chip", i.getBooleanExtra("chip", true))
             val answer = Python.getInstance().getModule("clipper").callAttr("main", cfg.toString(), Listener(name).also { times.fill(0.0); step = 0; tick = 0L; charge = battery() }).toString()
             JSONObject(answer).also { report(i, it) }
         }
@@ -167,6 +183,8 @@ class ClipService : Service() {
         rows += "Moments" to "${f.optInt("checked")} checked, ${f.optInt("rated")} rated by AI"
         rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, " +
             if (i.getBooleanExtra("small", false)) "720p" else "1080p"
+        rows += "Video made by" to f.optString("maker", "-")
+        rows += "Closed by phone" to Pending.closed(this).let { if (it == 0) "no" else "$it times, ${Pending.why(this)}" }
         rows += "Battery" to "$charge% to ${battery()}%"
         rows += "Phone" to "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
         rows += "Chip" to chip + if (f.optBoolean("quick")) " (fast version)" else " (older-chip version)"

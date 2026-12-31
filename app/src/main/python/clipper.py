@@ -390,8 +390,8 @@ class LocalAI:
         self.proc = None
         self.log = open(os.path.join(job.work, "ai.log"), "wb")
         self.proc = subprocess.Popen(
-            [job.ai(job.llama), "-m", job.model("qwen2.5-1.5b-instruct-q4_k_m.gguf"), "-c", "4096", "-np", "1",
-             "-t", str(job.threads), "--host", "127.0.0.1", "--port", str(PORT)],
+            [job.ai(job.llama), "-m", job.model("qwen2.5-1.5b-instruct-q4_k_m.gguf"), "-c", "3072", "-np", "1",
+             "-t", str(job.threads), "-rea", "off", "--host", "127.0.0.1", "--port", str(PORT)],
             stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, cwd=job.work)
         job.proc = self.proc
         for _ in range(180):
@@ -409,13 +409,15 @@ class LocalAI:
             time.sleep(1)
         self.close()
 
-    def ask(self, prompt, schema, tokens):
+    def ask(self, prompt, schema, tokens, examples=(), role="You are a short-form video editor. Reply only with JSON."):
         if not self.proc:
             return None
         body = json.dumps({
-            "messages": [
-                {"role": "system", "content": "You are a short-form video editor. Reply only with JSON."},
-                {"role": "user", "content": prompt}],
+            "messages": [{"role": "system", "content": role}] +
+                        [m for said, answer in examples for m in (
+                            {"role": "user", "content": said},
+                            {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)})] +
+                        [{"role": "user", "content": prompt}],
             "temperature": 0.3, "max_tokens": tokens,
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": "answer", "schema": schema}}}).encode()
@@ -445,6 +447,29 @@ WRITE = {"type": "object", "required": ["title", "caption", "hashtags"],
                         "caption": {"type": "string", "maxLength": 240},
                         "hashtags": {"type": "array", "minItems": 3, "maxItems": 5,
                                      "items": {"type": "string", "maxLength": 25}}}}
+
+
+WRITER = (
+    "You write titles for short vertical videos. The user sends what is said in a clip. Reply only with JSON.\n"
+    "title: 3 to 9 words, in the voice of the speaker (I, my, you). Promise the most surprising or useful "
+    "thing in the clip, so that people keep watching, but don't give away the ending. Plain words, correct "
+    "grammar, no colon.\n"
+    "caption: one natural sentence for the post, up to 15 words.\n"
+    "hashtags: 3 to 5 words about the subject.\n"
+    "Use only what is really said. Never invent names, numbers or events.")
+EXAMPLES = (
+    ("My boss laughed at my drawing in front of everyone. I went home and almost threw it away. Two years "
+     "later his company paid me to put it on every truck they own.",
+     {"title": "My Boss Laughed at My Drawing", "caption": "Two years later, it was on every truck he owned.",
+      "hashtags": ["art", "drawing", "comeback"]}),
+    ("Okay, tip number two, your microphone. Everybody buys a new camera first. Don't. If people can't hear you "
+     "they leave in three seconds. A twenty dollar clip-on mic beats a two thousand dollar camera.",
+     {"title": "Stop Buying Cameras, Buy This First", "caption": "Bad sound makes people leave faster than bad video.",
+      "hashtags": ["microphone", "filmmaking", "videotips"]}),
+    ("You know what nobody says about moving abroad? The first Christmas. I bought a small tree, I cooked for "
+     "four people, and then I sat there alone and called my mom.",
+     {"title": "Nobody Warns You About This When Moving Abroad", "caption": "I cooked for four people and ate alone.",
+      "hashtags": ["movingabroad", "christmas", "homesick"]}))
 
 
 def cached(path):
@@ -492,19 +517,7 @@ def write_copy(job, clip, ai):
     memo = cached(path)
     k = key(clip["text"])
     if k not in memo:
-        ans = ai.ask(
-            "Write the text for a short clip.\n"
-            "title: 4 to 9 words that make people curious. Say the most surprising concrete thing that "
-            "happens, not the topic.\n"
-            "caption: one short sentence, at most 15 words, for the post.\n"
-            "hashtags: 3 to 5.\n"
-            "Use only what is really said. Do not invent names, numbers or events.\n\n"
-            "Example transcript: My boss laughed at my drawing in front of everyone. Two years later "
-            "his company paid me to put it on their truck.\n"
-            "Example answer: {\"title\": \"My Boss Laughed, Then Paid Me For It\", \"caption\": "
-            "\"Never throw away the idea they laughed at.\", \"hashtags\": [\"art\", \"work\", \"comeback\"]}"
-            "\n\nTranscript: " + clip["text"][:2500] + "\nAnswer:",
-            WRITE, 200)
+        ans = ai.ask(clip["text"][:2500], WRITE, 160, EXAMPLES, WRITER)
         if not (isinstance(ans, dict) and str(ans.get("title", "")).strip()):
             return fallback_copy(clip["text"])
         cap = str(ans.get("caption", "")).strip()

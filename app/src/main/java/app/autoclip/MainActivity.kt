@@ -232,6 +232,20 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)) {
             Headline("Make", "clips")
+            val left by Pending.left.collectAsStateWithLifecycle()
+            left?.let { old ->
+                Card {
+                    Text("Your phone closed AutoClip", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Body("${old.name} isn't finished. The parts that were done are saved.", color = Paper)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Ghost("Not now", Modifier.weight(1f)) { Pending.end(c) }
+                        Button({ ClipService.clip(c, old, set) }, Modifier.weight(1f).heightIn(min = 48.dp), shape = Round) {
+                            Text("Continue", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Huawei()
+            }
             if (status is Status.Failed) {
                 Problem(status.message)
                 Ghost("Show report", go = report)
@@ -242,9 +256,11 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
                 change(set.copy(shortest = it, longest = mapOf(15 to 30, 25 to 60, 45 to 90)[it]!!))
             }
             Looks(set.style) { change(set.copy(style = it)) }
+            Choice("Subtitle height", listOf("low" to "Low", "normal" to "Normal", "high" to "High"), set.place) { change(set.copy(place = it)) }
             Column {
                 Switchy("Show the title on the video", null, set.title) { change(set.copy(title = it)) }
                 Switchy("Faster, smaller clips", "720p instead of 1080p", set.small) { change(set.copy(small = it)) }
+                Switchy("Use the phone's video chip", "Makes clips faster. Turn off if a clip looks broken", set.chip) { change(set.copy(chip = it)) }
                 Switchy("Quick test", "Only use the first 5 minutes", set.test) { change(set.copy(test = it)) }
             }
         }
@@ -369,13 +385,43 @@ private fun Working(s: Status.Working) = Page {
     }
     Body("You can turn the screen off or use other apps. Keep the phone charging and somewhere cool.")
     if (!allowed(c)) {
-        Column(Modifier.fillMaxWidth().clip(Round).background(Panel).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card {
             Body("This phone may close AutoClip to save battery. Let it run in the background so long videos can finish.", color = Paper)
             Ghost("Allow background running") { askBattery(c) }
         }
-    }
+    } else Huawei()
     Ghost("Stop") { ClipService.stop() }
     Body("If you stop, the finished parts are kept. Start the same video again to continue.")
+}
+
+@Composable
+private fun Card(content: @Composable ColumnScope.() -> Unit) = Column(
+    Modifier.fillMaxWidth().clip(Round).background(Panel).padding(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+
+/** Huawei and Honor phones close apps unless a second setting is changed too. */
+@Composable
+private fun Huawei() {
+    val c = LocalContext.current
+    val store = remember { c.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var done by remember { mutableStateOf(store.getBoolean("huawei", false)) }
+    if (done || Build.MANUFACTURER.lowercase() !in listOf("huawei", "honor")) return
+    Card {
+        Text("Keep it running when you leave", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Body("Huawei closes apps in the background. In App launch, find AutoClip, turn off Manage automatically, and leave all three switches on.", color = Paper)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Ghost("Open setting", Modifier.weight(1f)) { appLaunch(c) }
+            Ghost("I did it", Modifier.weight(1f)) { store.edit().putBoolean("huawei", true).apply(); done = true }
+        }
+    }
+}
+
+private fun appLaunch(c: Context) {
+    val p = "com.huawei.systemmanager"
+    val tries = listOf("$p.startupmgr.ui.StartupNormalAppListActivity", "$p.appcontrol.activity.StartupAppControlActivity")
+        .map { Intent().setClassName(p, it) } +
+        Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${c.packageName}"))
+    for (i in tries) try { c.startActivity(i); return } catch (_: Exception) { }
 }
 
 private fun allowed(c: Context) = c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
