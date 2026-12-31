@@ -26,6 +26,12 @@ more = clipper.longer(c, near, 30)
 assert (more["b"], more["text"]) == (36.0, "x After."), more
 more = clipper.longer(more, near, 30)
 assert (more["a"], more["text"]) == (16.0, "Before. x After."), more
+quiet = [-20.0] * 20 + [-60.0] * 10
+talk = [[i * 1.0, i + .9, "salita"] for i in range(10)] + [[11, 11.5, "Thank"], [11.5, 12, "you."]]
+assert len(clipper.drop_ghosts(talk, quiet, 0)) == 10 and len(clipper.drop_ghosts(talk, [-20.0] * 30, 0)) == 12
+assert clipper.strong_lines("Alam niyo ba, nag-resign ako nang walang ipon. Tapos umulan. Umiyak ako sa kusina.")[0].startswith("Alam niyo ba")
+lump = list(clipper.split_quiet([[0.0, 12.0, "isa dalawa tatlo apat lima anim pito walo"]], [-20.0] * 11 + [-50.0] + [-20.0] * 13))
+assert [x[2] for x in lump] == ["isa dalawa tatlo apat.", "lima anim pito walo."], lump
 words = [[0, .3, "wall."], [1, 1.2, "What"], [1.2, 1.4, "if"], [1.4, 1.5, "I"], [1.5, 1.9, "told"], [2, 2.2, "you"],
          [3, 3.2, "our"], [3.2, 3.5, "number"], [3.5, 3.9, "one."], [5, 5.3, "That"]]
 assert clipper.line_up(words, "What if I told you our number one.", 1.4, 3.2) == (1, 8)

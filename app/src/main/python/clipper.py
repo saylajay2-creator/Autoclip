@@ -598,7 +598,7 @@ def strong_lines(text):
     worth = {x: 1.5 * len(HOOKS.findall(x)) + len(EMOTION.findall(x)) + 1.5 * bool(OPENER.search(x))
              + ("?" in x) - 0.3 * abs(len(x.split()) - 6) for x in good}
     good = sorted(dict.fromkeys(good), key=lambda x: -worth[x])[:4]
-    return good or [" ".join(text.split()[:8]).strip(" ,.")]
+    return good or [" ".join(text.split()[:8]).strip(" ,.") + "\u2026"]
 
 
 def tagalog_copy(clip, ai):
@@ -613,7 +613,8 @@ def tagalog_copy(clip, ai):
     n = n - 1 if isinstance(n, int) and 0 < n <= len(lines) else 0
     title = lines[n]
     rest = [x for x in lines if x != title]
-    return {"title": title[:1].upper() + title[1:], "caption": (rest or lines)[0][:1].upper() + (rest or lines)[0][1:] + ".",
+    more = rest[0] + "." if rest else " ".join(clip["text"].split()[:14]).strip(" ,.") + "\u2026"
+    return {"title": title[:1].upper() + title[1:], "caption": more[:1].upper() + more[1:],
             "hashtags": ans.get("hashtags") or ["pinoy", "tagalog", "fyp"]}
 
 
@@ -702,6 +703,25 @@ def line_up(words, text, at, end):
     if first is None or last is None or last + n - 1 <= first:
         return None
     return first, last + n - 1
+
+
+GHOST = re.compile(r"^(?:thank you(?: (?:so|very) much)?(?: for watching)?|thanks for watching|bye|you|"
+                   r"(?:maraming )?salamat(?: po)?(?: sa panonood)?|please subscribe)$")
+
+
+def drop_ghosts(words, loud, offset):
+    """In silence Whisper likes to 'hear' a polite goodbye. Remove it if the sound there is quiet."""
+    if len(words) < 8 or not loud:
+        return words
+    usual = sorted(loud[int((offset + words[0][0]) / STEP):int((offset + words[-1][1]) / STEP) + 1] or [0.0])
+    usual = usual[len(usual) // 2]
+    for n in range(6, 0, -1):
+        tail = words[-n:]
+        if GHOST.match(" ".join(bare(" ".join(w[2] for w in tail)))):
+            part = loud[int((offset + tail[0][0]) / STEP):int((offset + tail[-1][1]) / STEP) + 1]
+            if part and sum(part) / len(part) < usual - 10:
+                return words[:-n]
+    return words
 
 
 def snap(words, at, end):
@@ -850,7 +870,7 @@ def hear_again(job, c, total, wav, on_part):
             model, extra = "ggml-large-v3-turbo-q5_0.bin", ["-ojf", "-bs", "1", "-bo", "1"]
         save_json(path, words_from(whisper(job, job.model(model), part, extra, on_part)))
         os.remove(part)
-    words = load_json(path)
+    words = drop_ghosts(load_json(path), job.loud, wide)
     exact = line_up(words, c["text"], c["a"] - wide, c["b"] - wide) or snap(words, c["a"] - wide, c["b"] - wide)
     if exact:
         first, last = exact
@@ -896,7 +916,7 @@ def make(job):
         ffmpeg(job, job.source() + ["-map", "0:a:0", "-t", "%.3f" % total, "-ac", "1", "-ar", "16000",
                                     "-c:a", "pcm_s16le", "audio.tmp.wav"], 1, total)
         os.replace(os.path.join(job.work, "audio.tmp.wav"), wav)
-    loud = loudness(job, wav)
+    loud = job.loud = loudness(job, wav)
 
     segs = rough_transcript(job, wav, total, loud)
     sents = to_sentences(list(split_quiet(segs, loud)) if job.lang == "tl" else segs)
@@ -944,7 +964,7 @@ def make(job):
         job.progress(5, i / n, text, True)
         title = plain(str(c["title"])).strip("\"' .")
         if len(title) > 70:
-            title = title[:70].rsplit(" ", 1)[0]
+            title = title[:69].rsplit(" ", 1)[0].strip(" ,") + "\u2026"
         tag = key("%.2f %.2f %s %s %s %s %s %s %s" % (
             c["a"], c["b"], job.style, job.small, job.title, job.place, job.look, job.letters, title))
         if tag not in done:
