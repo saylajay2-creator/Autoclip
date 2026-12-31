@@ -1,0 +1,8 @@
+native/work/
+app/src/main/jniLibs/
+app/src/main/assets/silero-vad.bin
+build/
+.gradle/
+local.properties
+*.apk
+__pycache__/
