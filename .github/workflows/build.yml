@@ -63,6 +63,7 @@ jobs:
 
   test:
     needs: native
+    permissions: { contents: write }
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -96,3 +97,10 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: test-results, path: out, retention-days: 7 }
+      - if: always()
+        name: Keep the screenshots on the test-results branch
+        run: |
+          tail -c 3000000 out/logcat.txt > l && mv l out/logcat.txt
+          cd out && git init -q && git checkout -q -b test-results && git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "Test results of ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" test-results
