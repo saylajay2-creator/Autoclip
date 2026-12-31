@@ -325,7 +325,7 @@ def candidates(sents, exc, lo, hi, limit):
             d = sents[j]["b"] - sents[i]["a"]
             if d > hi:
                 break
-            if d >= lo:
+            if d >= lo * 0.85:      # better a bit short than a dull extra sentence
                 found.append({"a": sents[i]["a"], "b": sents[j]["b"], "i": i, "j": j,
                               "score": value(sents[i:j + 1], marks[i:j + 1])})
     found.sort(key=lambda c: -c["score"])

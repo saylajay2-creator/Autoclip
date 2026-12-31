@@ -6,6 +6,7 @@ import clipper
 sents = clipper.to_sentences(json.load(open(os.path.join(here, "talk_transcript.json"))))
 got = clipper.candidates(sents, [0.0] * 400, 25, 60, 9)[:3]
 starts = sorted(round(c["a"]) for c in got)
-assert starts == [17, 64, 100], starts
+assert starts == [17, 63, 101], starts
 assert all(c["b"] - c["a"] < 32 for c in got), got
+assert not any("parking" in c["text"] or "shelves" in c["text"] for c in got)
 print("ok")
