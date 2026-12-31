@@ -11,7 +11,7 @@ rows = [l.rstrip("\n").split("\t") for l in open("t.tsv", encoding="utf-8")]
 picks, seen = [], set()
 for r in rows:
     if r[0] not in seen and os.path.exists("test/" + r[1]): seen.add(r[0]); picks.append(r)
-picks = picks[::max(1, len(picks) // 40)][:40]
+picks = picks[::max(1, len(picks) // 16)][:16]
 files, secs = [], 0
 for r in picks:
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "test/" + r[1], "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", r[1]], check=True)
@@ -22,7 +22,7 @@ join, edges, at = [], [], 0.0
 for f in files[:8]:
     d = wave.open(f).getnframes() / 16000; edges.append((at, at + d)); at += d + 1; join += ["-i", f]
 subprocess.run(["ffmpeg", "-v", "error", "-y"] + join + ["-filter_complex", "".join("[%d]apad=pad_dur=1[a%d];" % (i, i) for i in range(8)) + "".join("[a%d]" % i for i in range(8)) + "concat=n=8:v=0:a=1", "join.wav"], check=True)
-MODELS = [m for m in ("base-q5_1", "whisper-base-tl-1", "small-q5_1", "whisper-small-tl-1", "whisper-small-fsc", "medium-q5_0", "large-v3-turbo-q5_0") if os.path.exists(m + ".bin")]
+MODELS = [m for m in ("base-q5_1", "whisper-base-tl-1", "small-q5_1", "whisper-small-tl-1", "whisper-small-fsc") if os.path.exists(m + ".bin")]
 print("clip edges", ["%.1f-%.1f" % e for e in edges])
 for m in MODELS:
     subprocess.run([exe, "-m", m + ".bin", "-f", "join.wav", "-t", "4", "-l", "tl", "-of", "o", "-np", "-ojf"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

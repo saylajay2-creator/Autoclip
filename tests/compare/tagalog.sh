@@ -6,7 +6,7 @@ O="-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF
 if [ $1 = hear ]; then
   git clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w
   cmake -S w -B wb $O -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF > /dev/null; ninja -C wb whisper-cli whisper-quantize | tail -1
-  for m in base-q5_1 small-q5_1 medium-q5_0 large-v3-turbo-q5_0; do curl -sfL -o $m.bin $HF/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin; done
+  for m in base-q5_1 small-q5_1; do curl -sfL -o $m.bin $HF/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin; done
   pip install -q --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu; pip install -q --break-system-packages transformers safetensors huggingface_hub numpy
   git clone -q --depth 1 https://github.com/openai/whisper oai
   for r in sapinsapin/whisper-small-fsc arun100/whisper-base-tl-1 arun100/whisper-small-tl-1; do
