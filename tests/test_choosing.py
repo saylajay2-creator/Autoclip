@@ -32,6 +32,8 @@ assert len(clipper.drop_ghosts(talk, quiet, 0)) == 10 and len(clipper.drop_ghost
 assert clipper.strong_lines("Alam niyo ba, nag-resign ako nang walang ipon. Tapos umulan. Umiyak ako sa kusina.")[0].startswith("Alam niyo ba")
 lump = list(clipper.split_quiet([[0.0, 12.0, "isa dalawa tatlo apat lima anim pito walo"]], [-20.0] * 11 + [-50.0] + [-20.0] * 13))
 assert [x[2] for x in lump] == ["isa dalawa tatlo apat.", "lima anim pito walo."], lump
+tail = [[.8 + i * .2, 1 + i * .2, "buntot"] for i in range(4)] + [[6.5 + i * .5, 6.9 + i * .5, "salita"] for i in range(20)]
+assert clipper.snap(tail, 2.5, 16.3)[0] == 4
 words = [[0, .3, "wall."], [1, 1.2, "What"], [1.2, 1.4, "if"], [1.4, 1.5, "I"], [1.5, 1.9, "told"], [2, 2.2, "you"],
          [3, 3.2, "our"], [3.2, 3.5, "number"], [3.5, 3.9, "one."], [5, 5.3, "That"]]
 assert clipper.line_up(words, "What if I told you our number one.", 1.4, 3.2) == (1, 8)

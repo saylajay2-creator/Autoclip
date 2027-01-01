@@ -813,6 +813,8 @@ def snap(words, at, end, most=999):
     first = min(starts, key=lambda i: abs(words[i][0] - at))
     if abs(words[first][0] - at) > 2.6:
         first = min(range(len(words)), key=lambda i: abs(words[i][0] - at))
+    if first == 0 and words[0][0] < 1.2:        # the very edge is probably the tail of another sentence
+        first = next((i for i in starts[1:] if words[i][0] <= at + 4.5), 0)
     fits = [i for i in stops + [len(words) - 1] if words[i][1] - words[first][0] < most]
     last = min(fits or [len(words) - 1], key=lambda i: abs(words[i][1] - end))
     if abs(words[last][1] - end) > 2.6:
