@@ -8,4 +8,4 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: bash tests/compare/tagalog.sh hear
+      - run: bash tests/compare/speed.sh
