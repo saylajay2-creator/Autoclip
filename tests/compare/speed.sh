@@ -12,7 +12,7 @@ curl -sfL -o base-tl.bin https://github.com/saylajay2-creator/Autoclip/releases/
 for q in q8_0 q4_0; do plain/bin/whisper-quantize turbo-f16.bin turbo-$q.bin $q > /dev/null; done
 for q in q8_0 q5_1 q4_0; do plain/bin/whisper-quantize base-f16.bin base-$q.bin $q > /dev/null; done
 curl -sfL $HF/datasets/google/fleurs/resolve/main/data/fil_ph/audio/test.tar.gz | tar xz
-ls test/*.wav | head -60 | awk 'NR%5==0' > l; i=0; A=""; F=""; while read f; do A="$A -i $f"; F="$F[$i]aresample=16000,apad=pad_dur=0.9[a$i];"; i=$((i+1)); done < l
+python3 -c "import glob; print('\\n'.join(sorted(glob.glob('test/*.wav'))[4:60:5]))" > l; i=0; A=""; F=""; while read f; do A="$A -i $f"; F="$F[$i]aresample=16000,apad=pad_dur=0.9[a$i];"; i=$((i+1)); done < l
 ffmpeg -v error -y $A -filter_complex "$F$(seq -f '[a%g]' 0 $((i-1)) | tr -d '\n')concat=n=$i:v=0:a=1" -ac 1 -ar 16000 j.wav; ffprobe -v error -show_entries format=duration -of csv=p=0 j.wav
 ffmpeg -v error -y -i j.wav -t 88 -c copy s.wav
 t() { local a=$(date +%s.%N); "${@:2}" > /dev/null 2>&1; echo "TIME $1 $(echo "$(date +%s.%N) - $a" | bc)"; }
