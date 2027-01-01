@@ -1,0 +1,5 @@
+Continue was offered
+small window shown
+process 11356, then 13348; foreground: 1
+came back
+text="Last" text="report" text="Result" text="3 of 3 clips made" text="Total time" text="1 min 51 s" text="Video length" text="2 min 13 s" text="1. Taking out the audio" text="0 s" text="2. Listening to the video" text="0 s" text="3. Finding the best moments" text="7 s" text="4. Writing titles" text="11 s" text="5. Making the clips" text="1 min 34 s" text="1-hour video" text="can't tell, part was done earlier" text="Words heard" text="434" text="Moments" text="3 checked, 0 rated by AI" text="Listening" text="careful" text="Mode" text="fast" text="Editing" text="simple" text="Gaming" text="3 loud moments found" text="Facecam" text="found in 3 of 3 clips, faces seen 16, 16, 16 of 16" text="Frozen by phone" text="no" text="Take a screenshot of this page and send it to Claude." text="Close" 

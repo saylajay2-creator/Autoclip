@@ -1,0 +1,48 @@
+0s step 1
+15s step 2
+31s step 3
+152s step 4
+429s step 5
+474s finished
+Result: 3 of 3 clips made
+Total time: 7 min 47 s
+Video length: 2 min 13 s
+1. Taking out the audio: 8 s
+2. Listening to the video: 16 s
+3. Finding the best moments: 2 min 1 s
+4. Writing titles: 4 min 37 s
+5. Making the clips: 45 s
+1-hour video: about 15 min 31 s
+Words heard: 434
+Moments: 5 checked, 5 rated by AI
+Listening: careful
+Mode: best quality
+Editing: hype
+Following faces: 100% of the time, whole picture 0%
+Frozen by phone: no
+Language: en 99%, en 99%, en 99%
+Settings: 15-30 s, center, neon, 1080p
+Closed by phone: no
+Battery: 100% to 100%
+Phone: unknown Android SDK built for x86_64, Android 12
+Chip: AOSP ranchu (older-chip version)
+Memory: 6.2 GB, 4.8 GB free
+App: 1.0.1
+
+62.04 23.290000000000003
+The Secret About Money Nobody Told You
+I stopped counting sales and lost everything.
+
+#money #finance #frustration
+
+16.880000000000003 26.75
+The Worst Mistake I Ever Made
+I quit my job with no savings and had no customers.
+
+#mistakes #business #failure
+
+99.15 20.770000000000003
+The Best Customer I Ever Had
+She told everyone which cake was the best and sales went up five times.
+
+#sales #customer #innovation

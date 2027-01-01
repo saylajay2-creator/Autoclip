@@ -1,0 +1,8 @@
+
+app.autoclip.WholeAppTest:.
+
+Time: 15.845
+
+OK (1 test)
+
+

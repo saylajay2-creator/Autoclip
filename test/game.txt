@@ -1,0 +1,28 @@
+Result: 3 of 3 clips made
+Total time: 2 min 16 s
+Video length: 1 min 30 s
+1. Taking out the audio: 8 s
+2. Listening to the video: 11 s
+3. Finding the best moments: 5 s
+4. Writing titles: 11 s
+5. Making the clips: 1 min 41 s
+1-hour video: about 11 min 23 s
+Words heard: 274
+Moments: 3 checked, 0 rated by AI
+Listening: careful
+Mode: fast
+Editing: simple
+Gaming: 2 loud moments found
+Facecam: found in 3 of 3 clips, faces seen 16, 16, 16 of 16
+Frozen by phone: no
+Language: en 99%, en 99%, en 99%
+Settings: 15-30 s, split, box, 1080p
+Closed by phone: no
+Battery: 100% to 100%
+Phone: unknown Android SDK built for x86_64, Android 12
+Chip: AOSP ranchu (older-chip version)
+Memory: 6.2 GB, 5.2 GB free
+App: 1.0.1
+0.09999999999999998 16.689999999999998 The room was a bit cold today
+61.41 23.39 Here's the secret that nobody tells you about money
+28.25 20.22 Not one person
