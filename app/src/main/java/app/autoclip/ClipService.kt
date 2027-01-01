@@ -202,6 +202,10 @@ class ClipService : Service() {
         rows += "Listening" to f.optString("scan", "-")
         rows += "Mode" to if (i.getBooleanExtra("fast", true)) "fast" else "best quality"
         rows += "Editing" to if (i.getBooleanExtra("hype", false)) "hype" else "simple"
+        val people = f.optDouble("on_faces", 0.0)
+        val whole = f.optDouble("on_whole", 0.0)
+        if (f.has("faces")) rows += "Following faces" to f.optString("faces").take(160)
+        else if (people + whole > 0) rows += "Following faces" to "%.0f%% of the time, whole picture %.0f%%".format(100 * people / (people + whole), 100 * whole / (people + whole))
         rows += "Frozen by phone" to if (frozen < 20) "no" else Report.span(frozen)
         if (f.has("language")) rows += "Language" to f.optString("language")
         rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, ${i.getStringExtra("look")}, " +
@@ -222,6 +226,8 @@ class ClipService : Service() {
             Work.status.value = Status.Working(video, step, fraction.toFloat(), text)
             update(steps[step - 1], (fraction * 100).toInt())
         }
+
+        fun faces(folder: String): String = Faces.find(File(folder)).toString()
 
         fun onClip(json: String): String {
             val o = JSONObject(json)

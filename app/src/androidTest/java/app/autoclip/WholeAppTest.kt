@@ -82,7 +82,7 @@ class WholeAppTest {
     }
 
     @Test fun makesClips() {
-        Settings(clips = 3, shortest = 15, longest = 30, look = "neon", fast = false, hype = true).save(app)
+        Settings(clips = 3, shortest = 15, longest = 30, look = "neon", fast = false, hype = true, style = "center").save(app)
         open(null)
         shot("1-first-start")
         if (!Work.ready.value) {
@@ -123,6 +123,8 @@ class WholeAppTest {
         tap("Show report")
         shot("7-report")
         assertTrue(Report.rows.value.any { it.first == "1-hour video" && it.second.startsWith("about") })
+        val faces = Report.rows.value.first { it.first == "Following faces" }.second
+        assertTrue(faces, Regex("^([5-9]\\d|100)%").containsMatchIn(faces))
         Report.rows.value.forEach { log.append("${it.first}: ${it.second}\n") }
         assertTrue(Clips.all.value.isNotEmpty())
         assertTrue("too short", Clips.all.value.all { it.duration > 14.5 && it.duration < 31 })

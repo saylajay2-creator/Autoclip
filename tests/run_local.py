@@ -8,6 +8,14 @@ class Listener:
     def onClip(self, info):
         f = json.loads(info)["file"]; os.makedirs(home + "/out", exist_ok=True)
         return shutil.move(f, home + "/out/" + os.path.basename(f))
+    def faces(self, folder):                    # the phone uses ML Kit here
+        import cv2
+        res = []
+        for n in sorted(x for x in os.listdir(folder) if x.endswith(".jpg")):
+            im = cv2.imread(os.path.join(folder, n)); h, w = im.shape[:2]
+            found = cv2.FaceDetectorYN.create(os.environ["YUNET"], "", (w, h), 0.7).detect(im)[1]
+            res.append([[float(f[0]) / w, float(f[1]) / h, float(f[2]) / w, float(f[3]) / h] for f in (found if found is not None else [])])
+        return json.dumps(res)
 fd = os.open(video, os.O_RDONLY) if "fd" in sys.argv else -1
 t = time.time()
 r = json.loads(clipper.main(json.dumps(dict(zip(["ffmpeg", "ffprobe", "whisper", "llama"], tools), home=home,

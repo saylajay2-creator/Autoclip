@@ -41,3 +41,22 @@ clipper.make_ass("/tmp/t.ass", [[0, .5, "a"], [.5, .5, "b"], [.5, .52, "c."], [.
 times = [l.split(",")[1:3] for l in open("/tmp/t.ass") if l.startswith("Dialogue")]
 assert all(x[1] <= y[0] for x, y in zip(times, times[1:])), times
 print("ok")
+
+# titles: whole thoughts that make sense alone
+for text, want in (
+    ('Yeah, Kai is my best friend, man. I like Kai. Somebody asked me, "Was Kai your best friend?" I said, "Yes." Speed lets in a fight here.',
+     'Somebody asked me, "Was Kai your best friend?"'),
+    ("In 2025, Forbes put Speed at about $20 million for the year. It's an estimate, but that is $82,000 a day. Here's where it goes. "
+     "A house for his mom, about a million. And in July, 2026, nearly 11 million for a warehouse in Miami. It's 26,000 square feet.", None),
+    ("I Show Speed made about 30 million dollars in one year. His friend Kai did it another way. He says he put 3 million dollars into it. "
+     "Nobody does it alone. I\'m like, \"Mom, I was 12 years old.\" I\'m like, \"Mom, I want to be a streamer.\"", None)):
+    got = clipper.strong_lines(text)
+    print(got)
+    assert got[0] == (want or got[0]) and not got[0].startswith("Mom,") and not got[0].endswith("said") and got[0].count('"') % 2 == 0, got
+# the cut follows the people and shows the whole picture where there are none
+face = lambda x: [x - .05, .2, .1, .25]
+looks = [[face(.8)]] * 6 + [[]] * 6 + [[face(.2), face(.8)]] * 6 + [[face(.2 + i * .04)] for i in range(12)]
+shots = clipper.framing(looks, [2.0, 4.0, 6.0], 10.0, 16 / 9)
+assert [(a, b, bool(w)) for a, b, w in shots] == [(0.0, 2.0, True), (2.0, 6.0, False), (6.0, 10.0, True)], shots
+assert abs(shots[0][2][0][1] - (.8 - .158)) < .01 and shots[2][2][0][1] < .2 < shots[2][2][-1][1], shots
+assert clipper.path_of(shots, 16 / 9).count("(") < 60 and clipper.framing([], [], 5.0, 16 / 9) == [[0.0, 5.0, None]]

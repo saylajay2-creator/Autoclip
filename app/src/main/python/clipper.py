@@ -629,10 +629,23 @@ PICK = {"type": "object", "required": ["best", "hashtags"],
                                     "items": {"type": "string", "maxLength": 20}}}}
 
 
+BIG = re.compile(r"[$\u20b1]\s?\d[\d,.]*|\b\d[\d,.]* (?:million|billion|thousand|milyon|libo)\b|\b\d{1,3}(?:,\d{3})+\b", re.I)
+HANGING = re.compile(      # a line that stops here is only half a thought
+    r"\b(?:said|says|say|and|but|or|to|of|the|a|an|in|on|at|for|from|with|was|were|is|are|that|because|like|about|if|when|i|my|his|her|"
+    r"sabi|ng|sa|ang|at|na|kasi|pero|yung|si|ko|mga)$", re.I)
+VAGUE = re.compile(r"^(?:he|she|it|they|his|her|their|this|that|that's|it's|he's|she's|one of them)\b", re.I)
+
+
+def unquote(x):
+    """Takes out quotation marks that were left without their other half."""
+    x = x.strip()
+    return re.sub(r"[\"\u201c\u201d]", "", x) if len(re.findall(r"[\"\u201c\u201d]", x)) % 2 else x
+
+
 def strong_lines(text):
     """Short lines out of the clip that could be its title, the strongest first."""
     lines = []
-    for s in re.split(r"(?<=[.?!])\s+", text):
+    for s in re.split(r"(?:(?<=[.?!])|(?<=[.?!][\"\u201d]))\s+", text):
         n = len(s.split())
         if n > 11:
             bits, cur = re.split(r",\s+", s), ""
@@ -645,10 +658,12 @@ def strong_lines(text):
             lines.append(cur)
         else:
             lines.append(s)
-    lines = [re.sub(r"^(?:at|tapos|kaya|kasi|so|and|okay guys|okay),?\s+", "", x, flags=re.I).strip(" ,.") for x in lines]
+    lines = [re.sub(r"^(?:at|tapos|kaya|kasi|so|and|okay guys|okay),?\s+", "", unquote(x), flags=re.I).strip(" ,.") for x in lines]
     good = [x for x in lines if 3 <= len(x.split()) <= 11 and not PLUG.search(x)]
-    worth = {x: 1.5 * len(HOOKS.findall(x)) + len(EMOTION.findall(x)) + 1.5 * bool(OPENER.search(x))
-             + ("?" in x) - 0.3 * abs(len(x.split()) - 6) for x in good}
+    worth = {x: 1.5 * len(HOOKS.findall(x)) + min(2, len(EMOTION.findall(x))) + 1.5 * bool(OPENER.search(x))
+             + ("?" in x) - 0.3 * abs(len(x.split()) - 6) + 1.5 * bool(BIG.search(x)) - 3.0 * bool(HANGING.search(x))
+             - 1.2 * bool(VAGUE.match(x)) - 1.5 * bool(re.match(r"(?:mom|dad|mama|papa|bro|man|guys|yeah|yes|no|well|oh),", x, re.I))
+             for x in good}
     good = sorted(dict.fromkeys(good), key=lambda x: -worth[x])[:4]
     return good or [" ".join(text.split()[:8]).strip(" ,.") + "\u2026"]
 
@@ -872,12 +887,12 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Word,%s,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,%d,0,0,0,100,100,1,0,1,%d,%d,2,70,70,440,1
 Style: Meme,Poppins,100,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,1,0,0,2,80,80,1370,1
-Style: Title,Anton,74,&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,16,0,8,110,110,270,1
+Style: Title,Anton,%d,&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,16,0,8,110,110,270,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """ % (k["font"], round(k["size"] * scale), -1 if k["font"] == "Poppins" else 0,
-       8 if look == "box" else k["bord"], k["shadow"])
+       8 if look == "box" else k["bord"], k["shadow"], 96 if len(title) <= 42 else 80)
     lines = []
     if title and meme:
         lines.append("Dialogue: 2,%s,%s,Meme,,0,0,0,,%s" % (ass_time(0), ass_time(dur), ass_text(title)))
@@ -959,7 +974,100 @@ def zoom(hits):
     return expr
 
 
-def render(job, start, dur, fps, at, span, text, out, hits=()):
+LOOKS_A_SECOND = 3
+
+
+def framing(samples, cuts, dur, shape):
+    """Where to cut the upright picture out of a wide one, shot by shot.
+
+    samples: for every look at the video, the faces in it as [left, top, width, height], all from 0 to 1.
+    Returns [from, to, None or [[time, left edge], ...]]. None means the whole picture has to be shown.
+    """
+    wide = 9 / 16 / shape                       # the part of the width that fits on an upright screen
+    edges = [0.0] + [t for t in cuts if 0.05 < t < dur - 0.05] + [dur]
+    shots = []
+    for a, b in zip(edges, edges[1:]):
+        if b - a < 0.02:
+            continue
+        # a look right at a cut can still show the shot before it
+        near = [(i / LOOKS_A_SECOND, f) for i, f in enumerate(samples) if a + 0.04 <= i / LOOKS_A_SECOND < b - 0.02]
+        spots, apart = [], 0
+        for t, faces in near:
+            big = max([f[3] for f in faces] or [0.0])
+            if big < 0.09:                      # nobody, or only people far away
+                continue
+            main = [f for f in faces if f[3] > 0.55 * big]
+            left, right = min(f[0] for f in main), max(f[0] + f[2] for f in main)
+            if right - left > 0.85 * wide:
+                apart += 1
+            else:
+                spots.append([t, (left + right) / 2])
+        if not near or len(spots) < 0.5 * len(near) or apart > len(spots) * 0.5:
+            way = None
+        else:
+            # one wrong look must not make the picture jump, so each spot is the middle one of its neighbours
+            calm = [[t, sorted(x for _, x in spots[max(0, i - 2):i + 3])[len(spots[max(0, i - 2):i + 3]) // 2]]
+                    for i, (t, _) in enumerate(spots)]
+            xs = sorted(x for _, x in calm)
+            if xs[-1] - xs[0] < 0.3 * wide:     # sitting still: a still picture looks best
+                calm = [[a, (xs[0] + xs[-1]) / 2]]
+            else:                               # walking: follow slowly
+                calm = [[sum(t for t, _ in calm[i:i + 3]) / len(calm[i:i + 3]), sum(x for _, x in calm[i:i + 3]) / len(calm[i:i + 3])]
+                        for i in range(0, len(calm), 3)]
+            way = [[t, max(0.0, min(1.0 - wide, x - wide / 2))] for t, x in calm]
+        if shots and way is None and shots[-1][2] is None:
+            shots[-1][1] = b
+        else:
+            shots.append([a, b, way])
+    return shots
+
+
+def path_of(shots, shape):
+    """The left edge of the cut as a formula of time for FFmpeg, in parts of the width."""
+    steps = []                                  # from when on, which formula
+    for a, b, way in shots:
+        if way is None:
+            steps.append((a, "%.4f" % ((1 - 9 / 16 / shape) / 2)))
+            continue
+        steps.append((a, "%.4f" % way[0][1]))
+        for (t, x), (u, y) in zip(way, way[1:]):
+            steps.append((t, "%.4f+%.4f*(t-%.3f)" % (x, (y - x) / max(0.01, u - t), t)))
+        if len(way) > 1:
+            steps.append((way[-1][0], "%.4f" % way[-1][1]))
+
+    def halves(some):                           # a tree: FFmpeg allows only so many brackets inside each other
+        if len(some) == 1:
+            return some[0][1]
+        m = len(some) // 2
+        return "if(lt(t,%.3f),%s,%s)" % (some[m][0] - 0.01, halves(some[:m]), halves(some[m:]))
+    return halves(steps) if steps else "%.4f" % ((1 - 9 / 16 / shape) / 2)
+
+
+def watch(job, start, dur, at, span, text):
+    """Looks at a clip a few times a second and finds the cuts and the faces. None if that is not possible."""
+    folder = os.path.join(job.work, "looks")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    try:
+        ffmpeg(job, ["-ss", "%.3f" % start, "-t", "%.3f" % dur] + job.source() +
+               ["-filter_complex", "[0:v:0]scale=640:-2:flags=fast_bilinear,split[a][b];[a]fps=%d:round=up:start_time=0[faces];"
+                                   "[b]scale=160:-2:flags=fast_bilinear,select='gt(scene,0.22)',metadata=print:file=looks/cuts.txt[cuts]" % LOOKS_A_SECOND,
+                "-map", "[faces]", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "4", "looks/%05d.jpg", "-map", "[cuts]", "-f", "null", "-"],
+               5, dur, at, span * 0.6, text)
+        samples = json.loads(str(job.listener.faces(folder)))
+        with open(os.path.join(folder, "cuts.txt")) as f:
+            cuts = [float(x) for x in re.findall(r"pts_time:([\d.]+)", f.read())]
+        return framing(samples, cuts, dur, job.shape) if samples else None
+    except (Cancelled, WrongChip):
+        raise
+    except Exception as e:                      # a clip with a plain cut is better than no clip
+        job.info["faces"] = "failed: %r" % e
+        return None
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def render(job, start, dur, fps, at, span, text, out, hits=(), shots=None):
     w, h = (720, 1280) if job.small else (1080, 1920)
     slow = "fps=30," if fps > 31 else ""        # first, so that dropped frames cost nothing
 
@@ -975,7 +1083,18 @@ def render(job, start, dur, fps, at, span, text, out, hits=()):
             slow, w, bottom - top, punch(w, bottom - top), w, h, top))
     elif job.style == "center" or 0.5 < job.shape < 0.63:      # already upright: nothing to blur
         # cut first, then resize: far fewer pixels to work on
-        base = ("[0:v:0]%scrop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d%s,setsar=1[v0]" % (slow, w, h, punch(w, h)))
+        left = ":x='iw*(%s)':y=0" % path_of(shots, job.shape) if shots else ""
+        whole = [(a, b) for a, b, way in shots or [] if way is None]
+        base = "[0:v:0]%scrop='min(iw,ih*9/16)':'min(ih,iw*16/9)'%s,scale=%d:%d,setsar=1" % (slow, left, w, h)
+        if whole:                   # these shots lose too much when cut, so the whole picture goes over a blurred one
+            on = "+".join("between(t,%.3f,%.3f)" % (a - 0.01, b - 0.011) for a, b in whole)
+            tall = 2 * round(w / job.shape / 2)
+            base = base.replace("[0:v:0]" + slow, "[0:v:0]%ssplit=3[in][back][all];[in]" % slow)
+            base += ("[cut];[back]crop='min(iw,ih*9/16)':ih,scale=%d:%d,boxblur=8:2,eq=brightness=-0.12,"
+                     "scale=%d:%d:flags=fast_bilinear,setsar=1[bg];[all]scale=%d:%d,setsar=1[fg];"
+                     "[cut][bg]overlay=enable='%s'[mid];[mid][fg]overlay=0:%d:enable='%s'" % (
+                         w // 4, h // 4, w, h, w, tall, on, (h - tall) // 2, on))
+        base += punch(w, h) + ",setsar=1[v0]"
     else:
         side = "crop='min(iw,ih*4/3)':ih," if job.style == "blur" else ""
         base = ("[0:v:0]%ssplit[x][y];"
@@ -1125,7 +1244,9 @@ def make(job):
         n = len(chosen)
         text = "clip %d of %d" % (i + 1, n)
         job.progress(5, i / n, text, True)
-        title = plain(str(c["title"])).strip("\"' .")
+        title = unquote(plain(str(c["title"])).strip(" .")).strip("' .")
+        if re.fullmatch(r"[\"\u201c][^\"\u201c\u201d]*[\"\u201d]", title):
+            title = title[1:-1].strip(" .")
         if len(title) > 70:
             title = title[:69].rsplit(" ", 1)[0].strip(" ,") + "\u2026"
         tag = key("%.2f %.2f %s %s %s %s %s %s %s %s %s" % (
@@ -1138,7 +1259,14 @@ def make(job):
                      hits, job.style == "meme")
             safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
             out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
-            render(job, start, dur, fps, i / n, 1.0 / n, text, out, hits)
+            look = 0.0
+            shots = None
+            if job.style == "center" and job.shape > 0.63:
+                look = 0.3
+                shots = watch(job, start, dur, i / n, look / n, text)
+                for a, b, way in shots or []:
+                    job.info["on_faces" if way else "on_whole"] = job.info.get("on_faces" if way else "on_whole", 0.0) + b - a
+            render(job, start, dur, fps, (i + look) / n, (1.0 - look) / n, text, out, hits, shots)
             tags = [re.sub(r"\W+", "", str(t)) for t in c.get("hashtags") or []]
             info = {"title": title, "caption": str(c.get("caption", "")),
                     "hashtags": " ".join("#" + t for t in tags if t),

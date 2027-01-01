@@ -318,6 +318,7 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
                 change(set.copy(shortest = it, longest = mapOf(15 to 30, 25 to 60, 45 to 90)[it]!!))
             }
             Looks(set.style) { change(set.copy(style = it)) }
+            if (set.style == "center") Body("Fills the screen and keeps the person in the picture. Parts with no face, or with people far apart, show the whole picture.")
             Choice("Speed", listOf(true to "Fast", false to "Best quality"), set.fast) { change(set.copy(fast = it)) }
             Body(if (set.fast) "Much quicker. Titles are real lines from the video. Subtitles get more words wrong, most of all in Tagalog."
                 else "Listens twice and lets the AI rate moments and write titles. Takes several times longer.")
@@ -442,7 +443,7 @@ private fun Looks(now: String, set: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Look", fontSize = 16.sp, fontWeight = FontWeight.Medium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((id, name, share) in listOf(Triple("blur", "Blurred edges", 0.42f), Triple("full", "Whole picture", 0.32f), Triple("center", "Fill screen", 1f), Triple("meme", "White meme", 0.56f))) {
+            for ((id, name, share) in listOf(Triple("blur", "Blurred edges", 0.42f), Triple("full", "Whole picture", 0.32f), Triple("center", "Follow faces", 1f), Triple("meme", "White meme", 0.56f))) {
                 val on = id == now
                 Column(Modifier.weight(1f).clip(Round).background(Panel)
                     .border(2.dp, if (on) Marker else Color.Transparent, Round)
