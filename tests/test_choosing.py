@@ -60,3 +60,15 @@ shots = clipper.framing(looks, [2.0, 4.0, 6.0], 10.0, 16 / 9)
 assert [(a, b, bool(w)) for a, b, w in shots] == [(0.0, 2.0, True), (2.0, 6.0, False), (6.0, 10.0, True)], shots
 assert abs(shots[0][2][0][1] - (.8 - .158)) < .01 and shots[2][2][0][1] < .2 < shots[2][2][-1][1], shots
 assert clipper.path_of(shots, 16 / 9).count("(") < 60 and clipper.framing([], [], 5.0, 16 / 9) == [[0.0, 5.0, None]]
+
+# games: the loudest moments, each with what came before it
+loud = [1.0] * 240
+loud[80:86] = [12.0] * 6
+loud[150:153] = [9.0] * 3
+got = clipper.loud_moments([{"a": 27.0, "b": 29.5, "text": "Wait, who is there?", "laugh": False}], loud, 120.0, 15, 30, 5)
+assert len(got) == 2 and got[0]["a"] < 36 < 43 < got[0]["b"] and got[1]["a"] < 70 < 76 < got[1]["b"] and all(15 <= c["b"] - c["a"] <= 30 for c in got), got
+assert clipper.loud_moments([], [1.0] * 240, 120.0, 15, 30, 5) == []
+grey = [[200 if 240 <= x < 310 and 5 <= y < 60 else 60 for x in range(320)] for y in range(180)]
+cam = clipper.facecam([[[.82, .1, .08, .14]]] * 20, grey, 16 / 9)
+assert cam and .74 < cam["cam"][0] < .80 and cam["cam"][0] + cam["cam"][2] < .975 and cam["tall"] % 2 == 0, cam
+assert clipper.facecam([[[.45, .2, .12, .3]]] * 20, [[60] * 320] * 180, 16 / 9) is None

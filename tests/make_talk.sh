@@ -20,4 +20,9 @@ ffmpeg -v error -nostdin -y -i "$D/talk.wav" -f lavfi -i "gradients=s=1280x720:r
   -filter_complex "[0:a]asplit[a][w];[w]showwaves=s=900x260:mode=cline:colors=white:r=30[s];[1:v][s]overlay=(W-w)/2:(H-h)/2:shortest=1[t];[t][2:v]overlay='if(lt(mod(t,16),8),W-w-10,10)':100:shortest=1[v]" \
   -map "[v]" -map "[a]" -t "$LEN" -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p -c:a aac "$OUT"
 ffprobe -v error -show_entries format=duration,size -of default=nw=1 "$OUT"
+# a game with the streamer in the corner, and two loud moments at 40 and 75 seconds
+ffmpeg -v error -nostdin -y -f lavfi -i "mandelbrot=s=1280x720:r=30:start_scale=2:end_scale=0.01:end_pts=900" -loop 1 -framerate 30 -i "$(dirname "$0")/face.jpg" \
+  -i "$D/talk.wav" -f lavfi -i "anoisesrc=a=0.5:c=pink:r=44100" \
+  -filter_complex "[1:v]crop=480:340:0:0,scale=320:226[c];[0:v][c]overlay='950+2*sin(t*3)':10[v];[2:a]aresample=44100,volume=0.15[t];[3:a]volume='if(between(t,40,43)+between(t,75,76.5),1,0)':eval=frame[n];[t][n]amix=inputs=2:normalize=0[a]" \
+  -map "[v]" -map "[a]" -t 90 -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p -c:a aac "$(dirname "$OUT")/game.mp4"
 [ -z "${2:-}" ] || cp "$D/talk.txt" "$2"

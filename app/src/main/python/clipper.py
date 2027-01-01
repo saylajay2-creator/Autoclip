@@ -493,6 +493,38 @@ def candidates(sents, exc, lo, hi, limit):
     return picked
 
 
+def loud_moments(sents, exc, total, lo, hi, limit):
+    """Clips for games: built around the loudest reactions, with the lead-up before them."""
+    calm = [sum(exc[max(0, i - 1):i + 2]) / len(exc[max(0, i - 1):i + 2]) for i in range(len(exc))]
+    size = min(total, lo + 0.25 * (hi - lo))
+    marks = [(s, interest(s, exc)) for s in sents]
+    found = []
+    for i, v in enumerate(calm):
+        if v < 3.0 or v < max(calm[max(0, i - 4):i + 5]):
+            continue
+        t = i * STEP
+        a = max(0.0, min(t - 0.62 * size, total - size))
+        b = a + size
+        # don't start or stop in the middle of a sentence when a gap is close by
+        for s in sents:
+            if s["a"] < a < s["b"]:
+                a = s["a"] if a - s["a"] < 2.5 else a
+            if s["a"] < b < s["b"]:
+                b = s["b"] if s["b"] - b < 2.5 else b
+        b = min(total, max(b, a + min(lo + 0.3, total)), a + hi)
+        inside = [(s, m) for s, m in marks if s["b"] > a and s["a"] < b]
+        words = sum(max(-2.0, min(3.0, m)) for s, m in inside)
+        loud = sum(x > 4.0 for x in calm[int(a / STEP):int(b / STEP)])
+        found.append({"a": a, "b": b, "game": True, "score": v + 0.25 * min(12, loud) + 0.5 * max(-4.0, min(6.0, words)),
+                      "text": " ".join(s["text"] for s, _ in inside)})
+    found.sort(key=lambda c: -c["score"])
+    picked = []
+    for c in found:
+        if not any(overlaps(c, p) for p in picked):
+            picked.append(c)
+    return picked[:limit]
+
+
 # ---------------------------------------------------------------- small local AI
 class LocalAI:
     def __init__(self, job):
@@ -670,6 +702,9 @@ def strong_lines(text):
 
 def own_words(clip, lang):
     """A title without any AI: the strongest real line of the speaker."""
+    if len(clip["text"].split()) < 3:           # a game moment without talking
+        line = "Abangan mo 'to" if lang == "tl" else "Wait for it"
+        return {"title": line, "caption": line + ".", "hashtags": ["gaming", "clips", "fyp"]}
     lines = strong_lines(clip["text"])
     title = lines[0]
     more = next((x for x in lines if x != title), " ".join(clip["text"].split()[:14]).strip(" ,."))
@@ -873,7 +908,7 @@ def group_words(words, most=4, chars=18):
     return groups
 
 
-def make_ass(path, words, title, dur, place="normal", look="marker", size="medium", until=None, hits=(), meme=False, high=270):
+def make_ass(path, words, title, dur, place="normal", look="marker", size="medium", until=None, hits=(), meme=False, high=270, seam=0):
     k = dict(PLAIN, **LOOKS.get(look, {}))
     scale = SIZES.get(size, 1.0)
     head = """[Script Info]
@@ -916,7 +951,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         return "{\\c&H%s&%s%s}%s{\\r}" % (k["hit"], edge, grow, t)
     # large letters need fewer of them on a line
     groups = group_words(words, k["words"], round(k["chars"] / max(1.0, scale)))
-    spot = "\\pos(540,%d)" % PLACES.get(place, 1480)
+    # in a split picture "high" means on the line between the face and the game
+    spot = "\\pos(540,%d)" % (seam + 60 if seam and place == "high" else PLACES.get(place, 1480))
     free = 0.0
     for gi, g in enumerate(groups):
         limit = groups[gi + 1][0][0] if gi + 1 < len(groups) else dur
@@ -1043,18 +1079,86 @@ def path_of(shots, shape):
     return halves(steps) if steps else "%.4f" % ((1 - 9 / 16 / shape) / 2)
 
 
+def facecam(samples, mean, shape):
+    """Finds the small camera picture of a streamer inside a game video.
+
+    mean: all looks averaged, as rows of grey. The game moves and blurs away, the edges of the camera picture stay.
+    Returns {"cam": [left, top, width, height], "game": [left, width], "tall": height of the face part}, or None.
+    """
+    best = []
+    small = [[f for f in faces if 0.035 < f[3] < 0.38] for faces in samples]
+    mid = lambda f: (f[0] + f[2] / 2, f[1] + f[3] / 2)
+    for seed in [f for faces in small for f in faces][::3]:
+        x, y = mid(seed)
+        near = [f for faces in small for f in faces[:] if abs(mid(f)[0] - x) < 0.05 and abs(mid(f)[1] - y) < 0.08]
+        if len(near) > len(best):
+            best = near
+    if not samples or len(best) < 0.4 * len(samples):
+        return None
+    fx, fy, fw, fh = (sorted(f[k] for f in best)[len(best) // 2] for k in range(4))
+    rows, cols = len(mean), len(mean[0])
+
+    def edge(low, high, span, across):
+        """The strongest straight line between low and high that runs along the whole span."""
+        n, m = (cols, rows) if across else (rows, cols)
+        a, b = max(0, int(span[0] * m)), min(m, int(span[1] * m) + 1)
+        lines = []
+        for p in range(max(1, int(low * n)), min(n - 1, int(high * n) + 1)):
+            steps = sorted(abs(mean[q][p] - mean[q][p - 1]) if across else abs(mean[p][q] - mean[p - 1][q]) for q in range(a, b))
+            if steps and steps[len(steps) // 4] >= 5.0:
+                lines.append((steps[len(steps) // 4], p / n))
+        face = fx + fw / 2 if across else fy + fh / 2       # the game has lines too, so the nearest clear one counts
+        clear = [p for v, p in lines if v >= 0.5 * max(lines)[0]]
+        return min(clear, key=lambda p: abs(p - face)) if clear else None
+    down, along = (fy - 0.2 * fh, fy + 1.3 * fh), (fx - 0.3 * fw, fx + 1.3 * fw)
+    left = edge(fx - 4.5 * fw, fx - 0.15 * fw, down, True)
+    right = edge(fx + 1.15 * fw, fx + 5.5 * fw, down, True)
+    top = edge(fy - 2.0 * fh, fy + 0.01 * fh, along, False)
+    bottom = edge(fy + 1.1 * fh, fy + 4.0 * fh, along, False)
+    seen = sum(x is not None for x in (left, right, top, bottom))
+    corner = not 0.3 < fx + fw / 2 < 0.7
+    if seen < (1 if corner and fh < 0.2 else 2 if corner else 4):
+        return None                 # just a person in the picture, not a camera in a corner
+    left = (0.0 if fx < 1.6 * fw else fx - 1.2 * fw) if left is None else left
+    right = (1.0 if 1 - fx - fw < 1.6 * fw else fx + 2.2 * fw) if right is None else right
+    top = (0.0 if fy < 1.2 * fh else fy - 0.7 * fh) if top is None else top
+    bottom = (1.0 if 1 - fy - fh < 1.5 * fh else fy + 2.2 * fh) if bottom is None else bottom
+    if not (0.11 <= right - left <= 0.5 and 0.14 <= bottom - top <= 0.75):
+        return None
+    left, top, right, bottom = left + 0.004, top + 0.007, right - 0.004, bottom - 0.007      # without its frame
+    wide, high = right - left, bottom - top
+    tall = 2 * round(max(560, min(820, 1080 * high / (wide * shape))) / 2)
+    want = 1080 / tall / shape                  # width for each unit of height, in parts of the picture
+    if wide > high * want:
+        w = high * want
+        left, wide = max(left, min(right - w, fx + fw / 2 - w / 2)), w
+    else:
+        h = wide / want
+        top, high = max(top, min(bottom - h, fy + 0.4 * fh - h / 2)), h
+    part = min(1.0, 1080 / (1920 - tall) / shape)
+    at = (1 - part) / 2                         # the middle of the game, moved a little if the camera is in the way
+    if left < at + part and left + wide > at:
+        at = min(at + 0.12, left + wide) if left + wide / 2 < 0.5 else max(at - 0.12, left - part)
+    return {"cam": [left, top, wide, high], "game": [max(0.0, min(1 - part, at)), part], "tall": tall}
+
+
 def watch(job, start, dur, at, span, text):
-    """Looks at a clip a few times a second and finds the cuts and the faces. None if that is not possible."""
+    """Looks at a clip a few times a second and finds the cuts and the faces. None if that is not possible.
+    For the split look the answer is the place of the streamer's camera, if there is one."""
     folder = os.path.join(job.work, "looks")
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder)
     try:
         ffmpeg(job, ["-ss", "%.3f" % start, "-t", "%.3f" % dur] + job.source() +
-               ["-filter_complex", "[0:v:0]scale=640:-2:flags=fast_bilinear,split[a][b];[a]fps=%d:round=up:start_time=0[faces];"
-                                   "[b]scale=160:-2:flags=fast_bilinear,select='gt(scene,0.22)',metadata=print:file=looks/cuts.txt[cuts]" % LOOKS_A_SECOND,
+               ["-filter_complex", "[0:v:0]scale=%d:-2:flags=fast_bilinear,split[a][b];[a]fps=%d:round=up:start_time=0[faces];"
+                                   "[b]scale=160:-2:flags=fast_bilinear,select='gt(scene,0.22)',metadata=print:file=looks/cuts.txt[cuts]" % (1120 if job.style == "split" else 640, LOOKS_A_SECOND),
                 "-map", "[faces]", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "4", "looks/%05d.jpg", "-map", "[cuts]", "-f", "null", "-"],
                5, dur, at, span * 0.6, text)
         samples = json.loads(str(job.listener.faces(folder)))
+        if job.style == "split":
+            spot = facecam(samples, json.loads(str(job.listener.average(folder))), job.shape)
+            if spot:
+                return spot
         with open(os.path.join(folder, "cuts.txt")) as f:
             cuts = [float(x) for x in re.findall(r"pts_time:([\d.]+)", f.read())]
         return framing(samples, cuts, dur, job.shape) if samples else None
@@ -1077,11 +1181,17 @@ def render(job, start, dur, fps, at, span, text, out, hits=(), shots=None):
         rate = "30" if fps > 31 or fps < 10 else "%.3f" % fps
         return ",format=yuv420p,fps=%s,zoompan=z='%s':d=1:x='iw/2-iw/zoom/2':y='ih/2.3-ih/zoom/2.3':s=%dx%d:fps=%s" % (
             rate, zoom(hits), wide, high, rate)
-    if job.style == "meme":
+    if isinstance(shots, dict):     # the streamer above, the game below
+        tall = 2 * round(shots["tall"] * h / 1920 / 2)
+        cam, (left, part) = shots["cam"], shots["game"]
+        base = ("[0:v:0]%ssplit[x][y];[x]crop=iw*%.4f:ih*%.4f:iw*%.4f:ih*%.4f,scale=%d:%d,setsar=1[cam];"
+                "[y]crop=iw*%.4f:ih:iw*%.4f:0,scale=%d:%d%s,setsar=1[game];[cam][game]vstack[v0]" % (
+                    slow, cam[2], cam[3], cam[0], cam[1], w, tall, part, left, w, h - tall, punch(w, h - tall)))
+    elif job.style == "meme":
         top, bottom = (round(x * h / 1920) for x in MEME)
         base = ("[0:v:0]%scrop='min(iw,ih)':'min(iw,ih)':(iw-ow)/2:(ih-oh)*0.3,scale=%d:%d%s,pad=%d:%d:0:%d:white,setsar=1[v0]" % (
             slow, w, bottom - top, punch(w, bottom - top), w, h, top))
-    elif job.style == "center" or 0.5 < job.shape < 0.63:      # already upright: nothing to blur
+    elif job.style in ("center", "split") or 0.5 < job.shape < 0.63:      # already upright: nothing to blur
         # cut first, then resize: far fewer pixels to work on
         left = ":x='iw*(%s)':y=0" % path_of(shots, job.shape) if shots else ""
         whole = [(a, b) for a, b, way in shots or [] if way is None]
@@ -1146,7 +1256,10 @@ def hear_again(job, c, total, wav, on_part):
         return snap(words, c["a"] - wide, c["b"] - wide, job.longest)
     # the quick Tagalog model writes no full stops, so there the speaker's pauses say more than its text
     exact = paused() or matched() if job.lang == "tl" else matched() or paused()
-    if exact:
+    if c.get("game"):               # the sound chose this moment, so its edges stay where they are
+        begin, finish = c["a"] - wide, c["b"] - wide
+        words = [w for w in words if w[0] >= begin - 0.1 and w[1] <= finish + 0.2]
+    elif exact:
         first, last = exact
         before = words[first - 1][1] if first else 0.0
         after = words[last + 1][0] if last + 1 < len(words) else words[last][1] + 0.6
@@ -1159,7 +1272,7 @@ def hear_again(job, c, total, wav, on_part):
     c["start"] = wide + begin
     c["dur"] = min(total - c["start"], finish - begin)
     c["words"] = [[max(0.0, w[0] - begin), w[1] - begin, w[2]] for w in words]
-    if len(words) > 8:
+    if len(words) > 8 or c.get("game"):
         c["text"] = " ".join(w[2] for w in words)       # better words for the title too
 
 
@@ -1197,16 +1310,21 @@ def make(job):
     segs = rough_transcript(job, wav, total, loud)
     sents = to_sentences(list(split_quiet(segs, loud)) if job.lang == "tl" else segs)
     job.info["words"] = sum(len(s["text"].split()) for s in sents)
-    if not sents:
+    if not sents and not job.game:
         raise Stop("I couldn't hear clear speech in this video, so there was nothing to clip.")
 
-    cands = candidates(sents, exc, job.shortest, job.longest, max(job.clips + 2, job.clips * 2))
+    many = max(job.clips + 2, job.clips * 2)
+    cands = loud_moments(sents, exc, total, job.shortest, job.longest, many) if job.game else []
+    job.info["loud"] = len(cands)
+    for c in candidates(sents, exc, job.shortest, job.longest, many) if len(cands) < job.clips and sents else []:
+        if not any(overlaps(c, x) for x in cands):      # a quiet game video: good talking fills it up
+            cands.append(c)
     job.info["checked"] = len(cands)
     if not cands:
         raise Stop("No part had enough talking for clips this long. Try a shorter clip length.")
     job.progress(3, 0.0, "", True)
     job.info["rated"] = 0
-    if not job.fast:            # the candidates already come with the best first
+    if not job.fast and not job.game:       # the candidates already come with the best first
         ai = LocalAI(job)
         try:
             rate(job, cands, ai)
@@ -1219,12 +1337,12 @@ def make(job):
         c["said"] = c["text"]
         for _ in range(4):
             hear_again(job, c, total, wav, lambda f: job.progress(4, 0.7 * (i + f) / len(chosen), "listening again to the chosen clips"))
-            more = longer(c, sents, job.longest) if c["dur"] < job.shortest - 0.2 else None      # exact cuts can come out shorter
+            more = longer(c, sents, job.longest) if c["dur"] < job.shortest - 0.2 and not c.get("game") else None      # exact cuts can come out shorter
             if not more:
                 break
             c.update(more)
     job.progress(4, 0.7, "", True)
-    if job.fast:
+    if job.fast or not any(len(c["text"].split()) > 8 for c in chosen):
         for c in chosen:
             c.update(own_words(c, job.lang))
     else:
@@ -1232,7 +1350,7 @@ def make(job):
         try:
             for i, c in enumerate(chosen):
                 job.progress(4, 0.7 + 0.3 * i / len(chosen), "", True)
-                c.update(write_copy(job, c, ai))
+                c.update(write_copy(job, c, ai) if len(c["text"].split()) > 8 else own_words(c, job.lang))
         finally:
             ai.close()
             job.proc = None
@@ -1254,18 +1372,22 @@ def make(job):
         if tag not in done:
             start, dur = c["start"], c["dur"]
             hits = find_hits(job, c, exc) if job.hype else []
-            make_ass(os.path.join(job.work, "clip.ass"), [] if job.look == "none" else c["words"],
-                     "" if job.title == "off" else title, dur, job.place, job.look, job.letters, 3.0 if job.title == "start" else dur,
-                     hits, job.style == "meme", 150 if job.style == "center" else 270)     # faces are higher up when they fill the screen
-            safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
-            out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
             look = 0.0
             shots = None
-            if job.style == "center" and job.shape > 0.63:
+            if job.style in ("center", "split") and job.shape > 0.63:
                 look = 0.3
                 shots = watch(job, start, dur, i / n, look / n, text)
-                for a, b, way in shots or []:
+                if isinstance(shots, dict):
+                    job.info["split"] = job.info.get("split", 0) + 1
+                for a, b, way in shots if isinstance(shots, list) else []:
                     job.info["on_faces" if way else "on_whole"] = job.info.get("on_faces" if way else "on_whole", 0.0) + b - a
+            seam = shots["tall"] if isinstance(shots, dict) else 0
+            high = (seam + (150 if job.place == "high" else 50)) if seam else 150 if job.style in ("center", "split") else 270
+            make_ass(os.path.join(job.work, "clip.ass"), [] if job.look == "none" else c["words"],
+                     "" if job.title == "off" else title, dur, job.place, job.look, job.letters, 3.0 if job.title == "start" else dur,
+                     hits, job.style == "meme", high, seam)
+            safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
+            out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
             render(job, start, dur, fps, (i + look) / n, (1.0 - look) / n, text, out, hits, shots)
             tags = [re.sub(r"\W+", "", str(t)) for t in c.get("hashtags") or []]
             info = {"title": title, "caption": str(c.get("caption", "")),

@@ -42,7 +42,7 @@ class ClipService : Service() {
                 .putExtra("name", video.name).putExtra("size", video.size)
                 .putExtra("clips", s.clips).putExtra("shortest", s.shortest).putExtra("longest", s.longest)
                 .putExtra("style", s.style).putExtra("title", s.title).putExtra("fast", s.fast).putExtra("hype", s.hype).putExtra("small", s.small).putExtra("test", s.test)
-                .putExtra("place", s.place).putExtra("lang", s.lang).putExtra("look", s.look).putExtra("letters", s.letters))
+                .putExtra("place", s.place).putExtra("lang", s.lang).putExtra("look", s.look).putExtra("letters", s.letters).putExtra("game", s.game))
 
         fun stop() {
             stopped = true
@@ -136,7 +136,7 @@ class ClipService : Service() {
                 .put("minutes", if (i.getBooleanExtra("test", false)) 5 else 0)
                 .put("threads", 4).put("place", i.getStringExtra("place") ?: "normal")
                 .put("lang", i.getStringExtra("lang") ?: "en").put("look", i.getStringExtra("look") ?: "marker")
-                .put("letters", i.getStringExtra("letters") ?: "medium")
+                .put("letters", i.getStringExtra("letters") ?: "medium").put("game", i.getBooleanExtra("game", false))
             val answer = Python.getInstance().getModule("clipper").callAttr("main", cfg.toString(), Listener(name).also { times.fill(0.0); step = 0; tick = 0L; charge = battery() }).toString()
             JSONObject(answer).also { report(i, it) }
         }
@@ -206,6 +206,8 @@ class ClipService : Service() {
         val whole = f.optDouble("on_whole", 0.0)
         if (f.has("faces")) rows += "Following faces" to f.optString("faces").take(160)
         else if (people + whole > 0) rows += "Following faces" to "%.0f%% of the time, whole picture %.0f%%".format(100 * people / (people + whole), 100 * whole / (people + whole))
+        if (i.getBooleanExtra("game", false)) rows += "Gaming" to "${f.optInt("loud")} loud moments found"
+        if (i.getStringExtra("style") == "split") rows += "Facecam" to "found in ${f.optInt("split")} of $made clips"
         rows += "Frozen by phone" to if (frozen < 20) "no" else Report.span(frozen)
         if (f.has("language")) rows += "Language" to f.optString("language")
         rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, ${i.getStringExtra("look")}, " +
@@ -228,6 +230,8 @@ class ClipService : Service() {
         }
 
         fun faces(folder: String): String = Faces.find(File(folder)).toString()
+
+        fun average(folder: String): String = Faces.average(File(folder)).toString()
 
         fun onClip(json: String): String {
             val o = JSONObject(json)

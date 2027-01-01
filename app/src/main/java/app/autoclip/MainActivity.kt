@@ -28,6 +28,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -313,11 +314,16 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
                 Body("Tagalog needs one more download of about 630 MB, best on Wi-Fi. After that it works offline too. It is slower than English.", color = Paper)
                 Ghost("Download Tagalog") { ClipService.download(c, "tl") }
             }
+            Choice("Kind of video", listOf(false to "Talking", true to "Gaming"), set.game) {
+                change(set.copy(game = it, style = if (it) "split" else if (set.style == "split") "center" else set.style))
+            }
+            if (set.game) Body("Looks for screams, shouting and loud game moments, and starts a few seconds before them. Works offline.")
             Choice("How many clips", listOf(3 to "3", 5 to "5", 8 to "8", 12 to "12"), set.clips) { change(set.copy(clips = it)) }
             Choice("Clip length", listOf(15 to "15-30 s", 25 to "25-60 s", 45 to "45-90 s"), set.shortest) {
                 change(set.copy(shortest = it, longest = mapOf(15 to 30, 25 to 60, 45 to 90)[it]!!))
             }
-            Looks(set.style) { change(set.copy(style = it)) }
+            Looks(set) { change(set.copy(style = it)) }
+            if (set.style == "split") Body("The streamer's face on top, the game below. If a clip has no small camera picture, it follows faces instead.")
             if (set.style == "center") Body("Fills the screen and keeps the person in the picture. Parts with no face, or with people far apart, show the whole picture.")
             Choice("Speed", listOf(true to "Fast", false to "Best quality"), set.fast) { change(set.copy(fast = it)) }
             Body(if (set.fast) "Much quicker. Titles are real lines from the video. Subtitles get more words wrong, most of all in Tagalog."
@@ -326,8 +332,7 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
             if (set.hype) Body("Adds punch zooms, flashes and sound effects on strong words and loud moments. Good with Neon glow or One big word.")
             Choice("Title on the video", listOf("start" to "First 3 s", "all" to "Whole clip", "off" to "Off"), set.title) { change(set.copy(title = it)) }
             Captions(set.look) { change(set.copy(look = it)) }
-            Choice("Subtitle size", listOf("small" to "Small", "medium" to "Medium", "large" to "Large"), set.letters) { change(set.copy(letters = it)) }
-            Choice("Subtitle height", listOf("low" to "Low", "normal" to "Normal", "high" to "High"), set.place) { change(set.copy(place = it)) }
+            Places(set) { change(it) }
             Column {
                 Switchy("Faster, smaller clips", "720p instead of 1080p", set.small) { change(set.copy(small = it)) }
                 Switchy("Quick test", "Only use the first 5 minutes", set.test) { change(set.copy(test = it)) }
@@ -437,26 +442,48 @@ private fun Captions(now: String, set: (String) -> Unit) {
     }
 }
 
-/** Little drawings of what each look does to a wide video. */
+/** Every look as a small example of the finished clip, with the title and subtitles where they will be. */
 @Composable
-private fun Looks(now: String, set: (String) -> Unit) {
+private fun Looks(now: Settings, set: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Look", fontSize = 16.sp, fontWeight = FontWeight.Medium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((id, name, share) in listOf(Triple("blur", "Blurred edges", 0.42f), Triple("full", "Whole picture", 0.32f), Triple("center", "Follow faces", 1f), Triple("meme", "White meme", 0.56f))) {
-                val on = id == now
-                Column(Modifier.weight(1f).clip(Round).background(Panel)
-                    .border(2.dp, if (on) Marker else Color.Transparent, Round)
-                    .selectable(on, role = Role.RadioButton) { set(id) }.padding(vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(45.dp, 80.dp).clip(RoundedCornerShape(6.dp)).background(if (id == "meme") Color.White else Color(0xFF4A4E58)), Alignment.Center) {
-                        if (id == "meme") Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(30.dp, 4.dp).background(Ink))
-                        Box(Modifier.fillMaxWidth().fillMaxHeight(share).background(Color(0xFF8FA3B8)))
-                        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).size(26.dp, 5.dp).background(Marker))
-                    }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((id, name) in listOf("split" to "Game split", "center" to "Follow faces", "blur" to "Blurred edges", "full" to "Whole picture", "meme" to "White meme")) {
+                val on = id == now.style
+                Column(Modifier.clip(Round).background(Panel).border(2.dp, if (on) Marker else Color.Transparent, Round)
+                    .selectable(on, role = Role.RadioButton) { set(id) }.padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Preview(now.copy(style = id), 100.dp)
                     Text(name, fontSize = 13.sp, color = if (on) Paper else Quiet, textAlign = TextAlign.Center)
                 }
             }
+        }
+    }
+}
+
+/** The places of the title and subtitles, next to a picture that changes with every tap. */
+@Composable
+private fun Places(s: Settings, change: (Settings) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Preview(s, 176.dp, buttons = true)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Stack("Subtitle height", listOf("high" to if (s.style == "split") "High (on the line)" else "High", "normal" to "Normal", "low" to "Low"), s.place) { change(s.copy(place = it)) }
+            Spacer(Modifier.height(6.dp))
+            Stack("Subtitle size", listOf("small" to "Small", "medium" to "Medium", "large" to "Large"), s.letters) { change(s.copy(letters = it)) }
+        }
+    }
+    Body("Example of your finished clip. The white marks show where TikTok puts its buttons and text." +
+        (if (s.place == "low") " Low can touch that text." else ""))
+}
+
+@Composable
+private fun Stack(label: String, options: List<Pair<String, String>>, now: String, set: (String) -> Unit) {
+    Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    options.forEach { (v, text) ->
+        val on = v == now
+        Box(Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(Round).background(if (on) Paper else Panel)
+            .selectable(on, role = Role.RadioButton) { set(v) }.padding(horizontal = 6.dp), Alignment.Center) {
+            Text(text, color = if (on) Ink else Paper, fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
         }
     }
 }

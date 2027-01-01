@@ -71,14 +71,45 @@ class WholeAppTest {
         assertTrue(Work.busy)
     }
 
-    private fun add(name: String): Uri {
+    private fun add(name: String, from: String = "talk.mp4"): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
         }
         val uri = app.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
-        app.contentResolver.openOutputStream(uri)!!.use { o -> inst.context.assets.open("talk.mp4").use { it.copyTo(o) } }
+        app.contentResolver.openOutputStream(uri)!!.use { o -> inst.context.assets.open(from).use { it.copyTo(o) } }
         return uri
+    }
+
+    /** The example pictures, and a game video with a small camera picture and two loud moments. */
+    @Test fun makesGameClips() {
+        open(null)
+        tap("Make")
+        tap("Gaming")
+        for (n in 1..3) { shot("g$n-options"); device.swipe(500, 1500, 500, 700, 40) }
+        for ((n, text) in listOf("High (on the line)", "Low").withIndex()) {
+            var tries = 0
+            while (!device.hasObject(By.text(text)) && tries++ < 8) device.swipe(500, 1400, 500, 1000, 40)
+            tap(text); shot("g${4 + n}-height")
+        }
+        Settings(clips = 3, shortest = 15, longest = 30, style = "split", game = true, look = "box", place = "high", title = "all").save(app)
+        device.pressBack(); Thread.sleep(1000)
+        Work.status.value = Status.Idle
+        val s = Settings.load(app)
+        ClipService.clip(app, Source(add("Game.mp4", "game.mp4"), "Game.mp4", 1), s)
+        val end = System.currentTimeMillis() + 15 * 60_000
+        while (Work.status.value !is Status.Finished) {
+            (Work.status.value as? Status.Failed)?.let { fail(it.message) }
+            assertTrue("took too long", System.currentTimeMillis() < end)
+            Thread.sleep(500)
+        }
+        val made = Clips.all.value.filter { it.video == "Game.mp4" }
+        File(out, "game.txt").writeText(Report.rows.value.joinToString("\n") { "${it.first}: ${it.second}" } +
+            made.joinToString("") { "\n${it.start} ${it.duration} ${it.title}" })
+        made.forEachIndexed { n, c -> app.contentResolver.openInputStream(Uri.parse(c.uri))!!.use { i -> File(out, "game$n.mp4").outputStream().use { i.copyTo(it) } } }
+        assertTrue("moments", listOf(41.0, 76.0).all { t -> made.any { it.start < t && t < it.start + it.duration } })
+        assertTrue("camera", Report.rows.value.first { it.first == "Facecam" }.second.startsWith("found in ${made.size} "))
+        Settings().save(app)
     }
 
     @Test fun makesClips() {

@@ -29,11 +29,12 @@ data class Settings(
     val clips: Int = 5, val shortest: Int = 25, val longest: Int = 60, val style: String = "blur",
     val title: String = "start", val fast: Boolean = true, val hype: Boolean = false, val small: Boolean = false, val test: Boolean = false,
     val place: String = "normal", val lang: String = "en", val look: String = "marker", val letters: String = "medium",
+    val game: Boolean = false,
 ) {
     fun save(c: Context) = prefs(c).edit().putInt("clips", clips).putInt("shortest", shortest)
         .putInt("longest", longest).putString("style", style).putString("titles", title).putBoolean("fast", fast).putBoolean("hype", hype)
         .putBoolean("small", small).putBoolean("test", test)
-        .putString("place", place).putString("lang", lang).putString("look", look).putString("letters", letters).apply()
+        .putString("place", place).putString("lang", lang).putString("look", look).putString("letters", letters).putBoolean("game", game).apply()
 
     companion object {
         private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -41,7 +42,7 @@ data class Settings(
             Settings(getInt("clips", 5), getInt("shortest", 25), getInt("longest", 60),
                 getString("style", "blur")!!, getString("titles", "start")!!, getBoolean("fast", true), getBoolean("hype", false), getBoolean("small", false),
                 getBoolean("test", false), getString("place", "normal")!!,
-                getString("lang", "en")!!, getString("look", "marker")!!, getString("letters", "medium")!!)
+                getString("lang", "en")!!, getString("look", "marker")!!, getString("letters", "medium")!!, getBoolean("game", false))
         }
     }
 }

@@ -13,6 +13,7 @@ press() { # tap the element with this text
 }
 try makesClips | tee out/result.txt
 try choosesTagalog | tee out/result3.txt
+try makesGameClips | tee out/result4.txt
 
 echo "== the app is closed in the middle"
 try leavesInTheMiddle | tee out/result2.txt
@@ -40,4 +41,4 @@ adb logcat -d > out/logcat.txt
 grep -E "AndroidRuntime|FATAL|python" out/logcat.txt | tail -40
 adb pull /sdcard/Android/data/$P/files/test out/ | tail -1
 cat out/test/log.txt
-grep -q "^OK" out/result.txt && grep -q "^OK" out/result2.txt && grep -q "^OK" out/result3.txt && grep -q "Continue was" out/resume.txt && grep -q "came back" out/resume.txt && grep -q "small window" out/resume.txt && grep -q "clips made" out/resume.txt
+grep -q "^OK" out/result.txt && grep -q "^OK" out/result2.txt && grep -q "^OK" out/result3.txt && grep -q "^OK" out/result4.txt && grep -q "Continue was" out/resume.txt && grep -q "came back" out/resume.txt && grep -q "small window" out/resume.txt && grep -q "clips made" out/resume.txt
