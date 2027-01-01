@@ -803,17 +803,18 @@ def drop_ghosts(words, loud, offset):
     return words
 
 
-def snap(words, at, end):
+def snap(words, at, end, most=999):
     """When the two hearings differ too much to match: the nearest beginning and end of a sentence."""
     if len(words) < 6:
         return None
     stops = [i for i, w in enumerate(words) if re.search(r"[.?!][\"']?$", w[2])
-             or i + 1 < len(words) and words[i + 1][0] - w[1] > 0.7]
+             or i + 1 < len(words) and words[i + 1][0] - w[1] > 0.45]
     starts = [0] + [i + 1 for i in stops if i + 1 < len(words)]
     first = min(starts, key=lambda i: abs(words[i][0] - at))
     if abs(words[first][0] - at) > 2.6:
         first = min(range(len(words)), key=lambda i: abs(words[i][0] - at))
-    last = min(stops or [len(words) - 1], key=lambda i: abs(words[i][1] - end))
+    fits = [i for i in stops + [len(words) - 1] if words[i][1] - words[first][0] < most]
+    last = min(fits or [len(words) - 1], key=lambda i: abs(words[i][1] - end))
     if abs(words[last][1] - end) > 2.6:
         last = min(range(len(words)), key=lambda i: abs(words[i][1] - end))
     return (first, last) if last - first > 4 else None
@@ -956,7 +957,13 @@ def hear_again(job, c, total, wav, on_part):
         save_json(path, words_from(whisper(job, quickest(job, model), part, extra, on_part)))
         os.remove(part)
     words = drop_ghosts(load_json(path), job.loud, wide)
-    exact = line_up(words, c["text"], c["a"] - wide, c["b"] - wide) or snap(words, c["a"] - wide, c["b"] - wide)
+    def matched():
+        return line_up(words, c["text"], c["a"] - wide, c["b"] - wide)
+
+    def paused():
+        return snap(words, c["a"] - wide, c["b"] - wide, job.longest)
+    # the quick Tagalog model writes no full stops, so there the speaker's pauses say more than its text
+    exact = paused() or matched() if job.lang == "tl" else matched() or paused()
     if exact:
         first, last = exact
         before = words[first - 1][1] if first else 0.0
