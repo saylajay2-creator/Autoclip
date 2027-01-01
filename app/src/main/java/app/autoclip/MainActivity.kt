@@ -359,7 +359,7 @@ private fun VideoBox(video: Source?, go: () -> Unit) {
                 Image(painterResource(R.drawable.ic_front), null, Modifier.size(96.dp))
                 Text("Choose a video", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
-                Body("Podcasts, interviews, vlogs and talks work best")
+                Body("Podcasts, interviews, vlogs, talks and game streams")
             }
         } else {
             look.first?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxWidth().aspectRatio(16f / 9), contentScale = ContentScale.Crop) }

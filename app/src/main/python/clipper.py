@@ -1149,9 +1149,10 @@ def watch(job, start, dur, at, span, text):
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder)
     try:
+        # the first picture always counts: FFmpeg stops with an error when a clip has no cuts at all
         ffmpeg(job, ["-ss", "%.3f" % start, "-t", "%.3f" % dur] + job.source() +
                ["-filter_complex", "[0:v:0]scale=%d:-2:flags=fast_bilinear,split[a][b];[a]fps=%d:round=up:start_time=0[faces];"
-                                   "[b]scale=160:-2:flags=fast_bilinear,select='gt(scene,0.22)',metadata=print:file=looks/cuts.txt[cuts]" % (1120 if job.style == "split" else 640, LOOKS_A_SECOND),
+                                   "[b]scale=160:-2:flags=fast_bilinear,select='eq(n,0)+gt(scene,0.22)',metadata=print:file=looks/cuts.txt[cuts]" % (1120 if job.style == "split" else 640, LOOKS_A_SECOND),
                 "-map", "[faces]", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "4", "looks/%05d.jpg", "-map", "[cuts]", "-f", "null", "-"],
                5, dur, at, span * 0.6, text)
         if job.style == "split":
