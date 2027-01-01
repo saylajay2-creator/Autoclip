@@ -23,7 +23,10 @@ sleep 12; adb exec-out screencap -p > out/9-continued.png
 
 echo "== the phone kills only the process: it should come back by itself"
 adb root > /dev/null; sleep 3; adb wait-for-device
-adb shell input keyevent HOME; sleep 2
+adb shell input keyevent HOME; sleep 4
+adb exec-out screencap -p > out/11-floating.png
+adb shell dumpsys activity activities | grep -E "mode=pinned|windowingMode=pinned|pinned" | head -3
+adb shell dumpsys activity activities | grep -qi "pinned" && echo "small window shown" | tee -a out/resume.txt
 old=$(adb shell pidof $P); adb shell kill -9 $old
 for i in $(seq 40); do sleep 3; new=$(adb shell pidof $P); [ -n "$new" ] && [ "$new" != "$old" ] && adb shell dumpsys activity services $P | grep -q "isForeground=true" && break; done
 echo "process $old, then $new; foreground: $(adb shell dumpsys activity services $P | grep -c 'isForeground=true')" | tee -a out/resume.txt
@@ -37,4 +40,4 @@ adb logcat -d > out/logcat.txt
 grep -E "AndroidRuntime|FATAL|python" out/logcat.txt | tail -40
 adb pull /sdcard/Android/data/$P/files/test out/ | tail -1
 cat out/test/log.txt
-grep -q "^OK" out/result.txt && grep -q "^OK" out/result2.txt && grep -q "^OK" out/result3.txt && grep -q "Continue was" out/resume.txt && grep -q "came back" out/resume.txt && grep -q "clips made" out/resume.txt
+grep -q "^OK" out/result.txt && grep -q "^OK" out/result2.txt && grep -q "^OK" out/result3.txt && grep -q "Continue was" out/resume.txt && grep -q "came back" out/resume.txt && grep -q "small window" out/resume.txt && grep -q "clips made" out/resume.txt

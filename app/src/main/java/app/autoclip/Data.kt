@@ -27,11 +27,11 @@ class App : Application() {
 
 data class Settings(
     val clips: Int = 5, val shortest: Int = 25, val longest: Int = 60, val style: String = "blur",
-    val title: String = "start", val fast: Boolean = true, val small: Boolean = false, val test: Boolean = false,
+    val title: String = "start", val fast: Boolean = true, val hype: Boolean = false, val small: Boolean = false, val test: Boolean = false,
     val place: String = "normal", val lang: String = "en", val look: String = "marker", val letters: String = "medium",
 ) {
     fun save(c: Context) = prefs(c).edit().putInt("clips", clips).putInt("shortest", shortest)
-        .putInt("longest", longest).putString("style", style).putString("titles", title).putBoolean("fast", fast)
+        .putInt("longest", longest).putString("style", style).putString("titles", title).putBoolean("fast", fast).putBoolean("hype", hype)
         .putBoolean("small", small).putBoolean("test", test)
         .putString("place", place).putString("lang", lang).putString("look", look).putString("letters", letters).apply()
 
@@ -39,7 +39,7 @@ data class Settings(
         private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
         fun load(c: Context) = prefs(c).run {
             Settings(getInt("clips", 5), getInt("shortest", 25), getInt("longest", 60),
-                getString("style", "blur")!!, getString("titles", "start")!!, getBoolean("fast", true), getBoolean("small", false),
+                getString("style", "blur")!!, getString("titles", "start")!!, getBoolean("fast", true), getBoolean("hype", false), getBoolean("small", false),
                 getBoolean("test", false), getString("place", "normal")!!,
                 getString("lang", "en")!!, getString("look", "marker")!!, getString("letters", "medium")!!)
         }
@@ -180,6 +180,8 @@ object Models {
         Model("qwen2.5-1.5b-instruct-q4_k_m.gguf",
             "$HF/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf", 1000),
     )
+    /** Only to notice which language a video is in. */
+    private val ear = Model("ggml-tiny-q5_1.bin", "$HF/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin", 28)
     private val extras = mapOf(
         "en" to listOf(Model("ggml-tiny.en-q5_1.bin", "$HF/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin", 28),
             Model("ggml-base.en-q8_0.bin", "$HF/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q8_0.bin", 75)),
@@ -188,7 +190,7 @@ object Models {
 
     /** Small extras (about 80-110 MB) that make listening quicker. Without internet the app works as before. */
     fun quicker(c: Context, lang: String, stopped: () -> Boolean) {
-        for (m in extras[lang].orEmpty()) {
+        for (m in listOf(ear) + extras[lang].orEmpty()) {
             val target = File(folder(c), m.name)
             if (!target.exists() && !stopped()) try { fetch(m, target, stopped, 1) { } } catch (_: IOException) { return }
         }

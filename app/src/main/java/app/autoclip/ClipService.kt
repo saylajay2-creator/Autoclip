@@ -41,7 +41,7 @@ class ClipService : Service() {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 .putExtra("name", video.name).putExtra("size", video.size)
                 .putExtra("clips", s.clips).putExtra("shortest", s.shortest).putExtra("longest", s.longest)
-                .putExtra("style", s.style).putExtra("title", s.title).putExtra("fast", s.fast).putExtra("small", s.small).putExtra("test", s.test)
+                .putExtra("style", s.style).putExtra("title", s.title).putExtra("fast", s.fast).putExtra("hype", s.hype).putExtra("small", s.small).putExtra("test", s.test)
                 .putExtra("place", s.place).putExtra("lang", s.lang).putExtra("look", s.look).putExtra("letters", s.letters))
 
         fun stop() {
@@ -78,6 +78,7 @@ class ClipService : Service() {
             else Status.Working(intent.getStringExtra("name") ?: "", 1, 0f, "")
         val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoclip:work")
         lock.acquire(24 * 3600_000L)
+        watch()
         thread {
             val end = try {
                 if (intent.action == "download") download(intent.getStringExtra("lang") ?: "en") else clip(intent)
@@ -131,7 +132,7 @@ class ClipService : Service() {
                 .put("whisper", "$bin/libwhisper.so").put("llama", "$bin/libllama.so")
                 .put("clips", i.getIntExtra("clips", 5)).put("shortest", i.getIntExtra("shortest", 25))
                 .put("longest", i.getIntExtra("longest", 60)).put("style", i.getStringExtra("style"))
-                .put("title", i.getStringExtra("title") ?: "start").put("fast", i.getBooleanExtra("fast", true)).put("small", i.getBooleanExtra("small", false))
+                .put("title", i.getStringExtra("title") ?: "start").put("fast", i.getBooleanExtra("fast", true)).put("hype", i.getBooleanExtra("hype", false)).put("small", i.getBooleanExtra("small", false))
                 .put("minutes", if (i.getBooleanExtra("test", false)) 5 else 0)
                 .put("threads", 4).put("place", i.getStringExtra("place") ?: "normal")
                 .put("lang", i.getStringExtra("lang") ?: "en").put("look", i.getStringExtra("look") ?: "marker")
@@ -144,6 +145,19 @@ class ClipService : Service() {
             result.has("clips") -> Status.Finished(result.getJSONArray("clips").length())
             result.has("cancelled") -> Status.Idle
             else -> Status.Failed(result.optString("error", "Something went wrong."))
+        }
+    }
+
+    /** Some phones freeze an app that is out of sight. A clock that should tick every 2 seconds shows it. */
+    @Volatile private var frozen = 0.0
+    private fun watch() = thread(isDaemon = true) {
+        frozen = 0.0
+        var last = SystemClock.elapsedRealtime()
+        while (Work.busy) {
+            try { Thread.sleep(2000) } catch (_: InterruptedException) { return@thread }
+            val now = SystemClock.elapsedRealtime()
+            if (now - last > 12_000) frozen += (now - last - 2000) / 1000.0
+            last = now
         }
     }
 
@@ -187,7 +201,9 @@ class ClipService : Service() {
         rows += "Moments" to "${f.optInt("checked")} checked, ${f.optInt("rated")} rated by AI"
         rows += "Listening" to f.optString("scan", "-")
         rows += "Mode" to if (i.getBooleanExtra("fast", true)) "fast" else "best quality"
-        if (f.has("tune")) rows += "Cores tried" to f.optString("tune")
+        rows += "Editing" to if (i.getBooleanExtra("hype", false)) "hype" else "simple"
+        rows += "Frozen by phone" to if (frozen < 20) "no" else Report.span(frozen)
+        if (f.has("language")) rows += "Language" to f.optString("language")
         rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, ${i.getStringExtra("look")}, " +
             if (i.getBooleanExtra("small", false)) "720p" else "1080p"
         rows += "Closed by phone" to Pending.closed(this).let { if (it == 0) "no" else "$it times, ${Pending.why(this)}" }

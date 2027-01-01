@@ -2,10 +2,13 @@ package app.autoclip
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -13,6 +16,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.util.Rational
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -51,6 +56,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -72,9 +79,40 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Marker, onPrimary = Ink, background = Ink,
                 onBackground = Paper, surface = Panel, onSurface = Paper, onSurfaceVariant = Quiet, outline = Line)) {
-                Surface(Modifier.fillMaxSize(), color = Ink, contentColor = Paper) { Screen(picked) }
+                Surface(Modifier.fillMaxSize(), color = Ink, contentColor = Paper) {
+                    if (small.value) Floating() else Screen(picked)
+                }
             }
         }
+        lifecycleScope.launch {
+            var was = false
+            Work.status.collect {
+                if (Work.busy != was) {
+                    was = Work.busy
+                    if (was) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    if (floats && Build.VERSION.SDK_INT >= 31) try { setPictureInPictureParams(shape(was)) } catch (_: Exception) { }
+                }
+            }
+        }
+    }
+
+    // Phones may freeze an app that can't be seen. While it works, leaving it turns it into a small window.
+    private val small = mutableStateOf(false)
+    private val floats by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
+
+    private fun shape(auto: Boolean) = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).apply {
+        if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(auto).setSeamlessResizeEnabled(false)
+    }.build()
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (floats && Work.busy && !isInPictureInPictureMode) try { enterPictureInPictureMode(shape(true)) } catch (_: Exception) { }
+    }
+
+    override fun onPictureInPictureModeChanged(on: Boolean, config: Configuration) {
+        super.onPictureInPictureModeChanged(on, config)
+        small.value = on
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); take(intent) }
@@ -88,6 +126,25 @@ class MainActivity : ComponentActivity() {
     private fun take(i: Intent?) {
         if (i?.action == Intent.ACTION_SEND)
             i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { picked.value = describe(this, it) }
+    }
+}
+
+/** What the small window shows while another app is open. */
+@Composable
+private fun Floating() {
+    val status by Work.status.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize().padding(12.dp), Arrangement.Center) {
+        val (text, f) = when (val s = status) {
+            is Status.Working -> "${s.step}/5 ${steps[s.step - 1]}" to s.fraction
+            is Status.Downloading -> "Downloading" to s.done.toFloat() / s.total
+            is Status.Finished -> "Clips ready: ${s.count}" to 1f
+            is Status.Failed -> "It stopped. Tap to open" to 0f
+            Status.Idle -> "AutoClip" to 0f
+        }
+        Text(text, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, maxLines = 2)
+        Text("${(f * 100).toInt()}%", fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, color = Marker)
+        Spacer(Modifier.height(4.dp))
+        Bar(f)
     }
 }
 
@@ -264,6 +321,8 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
             Choice("Speed", listOf(true to "Fast", false to "Best quality"), set.fast) { change(set.copy(fast = it)) }
             Body(if (set.fast) "Much quicker. Titles are real lines from the video. Subtitles get more words wrong, most of all in Tagalog."
                 else "Listens twice and lets the AI rate moments and write titles. Takes several times longer.")
+            Choice("Editing", listOf(false to "Simple", true to "Hype"), set.hype) { change(set.copy(hype = it)) }
+            if (set.hype) Body("Adds punch zooms, flashes and sound effects on strong words and loud moments. Good with Neon glow or One big word.")
             Choice("Title on the video", listOf("start" to "First 3 s", "all" to "Whole clip", "off" to "Off"), set.title) { change(set.copy(title = it)) }
             Captions(set.look) { change(set.copy(look = it)) }
             Choice("Subtitle size", listOf("small" to "Small", "medium" to "Medium", "large" to "Large"), set.letters) { change(set.copy(letters = it)) }
@@ -343,7 +402,7 @@ private fun Captions(now: String, set: (String) -> Unit) {
     val white = Color.White
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Subtitle style", fontSize = 16.sp, fontWeight = FontWeight.Medium)
-        listOf("marker" to "Yellow word", "green" to "Green word", "fill" to "Fill pink", "box" to "Yellow box", "pop" to "One big word", "clean" to "Clean", "none" to "No subtitles")
+        listOf("marker" to "Yellow word", "green" to "Green word", "fill" to "Fill pink", "neon" to "Neon glow", "box" to "Yellow box", "pop" to "One big word", "clean" to "Clean", "none" to "No subtitles")
             .chunked(2).forEach { pair ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     pair.forEach { (id, name) ->
@@ -356,6 +415,8 @@ private fun Captions(now: String, set: (String) -> Unit) {
                                 when (id) {
                                     "pop" -> Text("WOW", style = a.copy(fontSize = 30.sp))
                                     "none" -> Text("Video already has them", style = a.copy(fontFamily = poppins, fontSize = 11.sp, color = Color(0xFFC9CDD3)))
+                                    "neon" -> Text("LIKE THIS", style = a.copy(fontFamily = poppins, fontSize = 17.sp, color = Color(0xFF00F0FF),
+                                        shadow = androidx.compose.ui.graphics.Shadow(Color(0xFF00F0FF), blurRadius = 24f)))
                                     "clean" -> Text("Like this one", style = a.copy(fontFamily = poppins, fontSize = 14.sp))
                                     else -> {
                                         Text("LIKE ", style = a.copy(color = if (id == "fill") Color(0xFFFF5CB4) else white))
@@ -381,13 +442,14 @@ private fun Looks(now: String, set: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Look", fontSize = 16.sp, fontWeight = FontWeight.Medium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((id, name, share) in listOf(Triple("blur", "Blurred edges", 0.42f), Triple("full", "Whole picture", 0.32f), Triple("center", "Fill screen", 1f))) {
+            for ((id, name, share) in listOf(Triple("blur", "Blurred edges", 0.42f), Triple("full", "Whole picture", 0.32f), Triple("center", "Fill screen", 1f), Triple("meme", "White meme", 0.56f))) {
                 val on = id == now
                 Column(Modifier.weight(1f).clip(Round).background(Panel)
                     .border(2.dp, if (on) Marker else Color.Transparent, Round)
                     .selectable(on, role = Role.RadioButton) { set(id) }.padding(vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(45.dp, 80.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF4A4E58)), Alignment.Center) {
+                    Box(Modifier.size(45.dp, 80.dp).clip(RoundedCornerShape(6.dp)).background(if (id == "meme") Color.White else Color(0xFF4A4E58)), Alignment.Center) {
+                        if (id == "meme") Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(30.dp, 4.dp).background(Ink))
                         Box(Modifier.fillMaxWidth().fillMaxHeight(share).background(Color(0xFF8FA3B8)))
                         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).size(26.dp, 5.dp).background(Marker))
                     }
@@ -434,7 +496,7 @@ private fun Working(s: Status.Working) = Page {
             }
         }
     }
-    Body("You can turn the screen off or use other apps. Keep the phone charging and somewhere cool.")
+    Body("You can use other apps: AutoClip shrinks to a small window. Keep that window open, because some phones freeze apps that can't be seen. Keep the phone charging.")
     if (!allowed(c)) {
         Card {
             Body("This phone may close AutoClip to save battery. Let it run in the background so long videos can finish.", color = Paper)

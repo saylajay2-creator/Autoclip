@@ -29,26 +29,6 @@ def chip_is_quick():
     return bool(lines) and all("asimddp" in x and "asimdhp" in x for x in lines)
 
 
-def big_cores():
-    """Phones have a few strong and a few weak cores. The AI waits for its slowest helper, so weak ones hurt."""
-    speed = {}
-    for n in range(os.cpu_count() or 1):
-        try:
-            with open("/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq" % n) as f:
-                speed[n] = int(f.read())
-        except (OSError, ValueError):
-            return []
-    strong = [n for n in speed if speed[n] > min(speed.values())]
-    return strong if 2 <= len(strong) <= 6 else []
-
-
-def pin(pid, cpus):
-    try:
-        os.sched_setaffinity(pid, cpus)
-    except (OSError, AttributeError, ValueError):
-        pass
-
-
 class Job:
     """Paths, settings and the running program for one video."""
     cancelled = False
@@ -59,7 +39,6 @@ class Job:
         self.listener = listener
         self.last = 0.0
         self.quick = chip_is_quick()
-        self.cores = []             # which processor cores the AI should use, once that is measured
         self.info = {"heard": 0.0}       # facts for the report screen
 
     def model(self, name):
@@ -84,14 +63,12 @@ class Job:
             self.last = now
             self.listener.onProgress(int(step), float(max(0.0, min(1.0, fraction))), text)
 
-    def run(self, cmd, cwd=None, on_line=None, cpus=None):
+    def run(self, cmd, cwd=None, on_line=None):
         if self.cancelled:
             raise Cancelled()
         p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, pass_fds=[self.fd] if self.fd >= 0 else [])
         self.proc = p
-        if cpus:
-            pin(p.pid, cpus)
         out, err = [], []
 
         def drain(pipe, keep):
@@ -230,31 +207,44 @@ def chunk_points(total, loud):
     return points
 
 
-def tune(job, wav):
-    """Once per phone: which number and choice of cores is really the quickest?"""
-    path = os.path.join(job.home, "tune.json")
-    best = cached(path)
-    if not best:
-        job.progress(1, 0.5, "checking the fastest way on this phone, only once", True)
-        part = os.path.join(job.work, "tune.wav")
-        ffmpeg(job, ["-t", "12", "-i", wav, "-c", "copy", part])
-        strong, n = big_cores(), os.cpu_count() or 4
-        ways = [(4, [])] + ([(len(strong), strong)] if strong else []) + ([(n, [])] if n > 4 else [])
-        model = next((job.model(m) for m in ("ggml-base.en-q5_1.bin", "ggml-base-tl-q5_1.bin")
-                      if os.path.exists(job.model(m))), None)
-        times = []
-        for threads, cores in ways:
-            job.threads, job.cores = threads, cores
-            began = time.time()
-            whisper(job, model, part, ["-oj", "-bs", "1", "-bo", "1"])
-            times.append((time.time() - began, threads, cores))
+LANGUAGES = {"en": "English", "tl": "Tagalog", "es": "Spanish", "ru": "Russian", "ko": "Korean", "ja": "Japanese",
+             "zh": "Chinese", "fr": "French", "de": "German", "pt": "Portuguese", "it": "Italian", "id": "Indonesian",
+             "ms": "Malay", "hi": "Hindi", "ar": "Arabic", "vi": "Vietnamese", "th": "Thai", "uk": "Ukrainian",
+             "pl": "Polish", "tr": "Turkish", "nl": "Dutch", "fa": "Persian", "ro": "Romanian", "sv": "Swedish"}
+
+
+def check_language(job, wav, total, loud):
+    """Listens to three short pieces. Says so at once when the video is clearly in another language."""
+    model = job.model("ggml-tiny-q5_1.bin")
+    flag = os.path.join(job.work, "language-%s.json" % job.lang)
+    if os.path.exists(flag) or not os.path.exists(model):
+        return
+    job.progress(1, 0.9, "checking the language", True)
+    found = []
+    for share in (0.2, 0.5, 0.8):
+        # the liveliest half minute near this point
+        mid = int(total * share / STEP)
+        near = range(max(0, mid - 120), max(1, min(len(loud) - 40, mid + 120)), 10)
+        at = max(near, key=lambda i: sum(loud[i:i + 40]), default=0) * STEP
+        part = os.path.join(job.work, "lang.wav")
+        ffmpeg(job, ["-ss", "%.2f" % at, "-t", "20", "-i", wav, "-c", "copy", part])
+        seen = []
+        job.run([job.ai(job.whisper), "-m", model, "-f", part, "-t", str(job.threads), "-l", "auto", "-dl"],
+                on_line=seen.append)
         os.remove(part)
-        took, threads, cores = min(times)
-        best = {"threads": threads, "cores": cores,
-                "note": ", ".join("%d%s: %.1f s" % (t, " strong" if c else "", s) for s, t, c in times)}
-        save_json(path, best)
-    job.threads, job.cores = best["threads"], best["cores"]
-    job.info["tune"] = best["note"]
+        m = re.search(r"auto-detected language: (\w+) \(p = ([\d.]+)", "".join(seen))
+        if m:
+            found.append((m.group(1), float(m.group(2))))
+    job.info["language"] = ", ".join("%s %d%%" % (a, 100 * p) for a, p in found)
+    save_json(flag, found)              # a second try goes on, in case this was wrong
+    fine = {"en": ("en",), "tl": ("tl", "en", "id", "ms", "jw", "su")}[job.lang]
+    sure = [a for a, p in found if p > 0.6 and a not in fine]
+    for a in set(sure):
+        if sure.count(a) >= 2:
+            name = LANGUAGES.get(a, "another language")
+            tip = ("Choose %s under Language in the video." % name) if a in ("en", "tl") else \
+                "AutoClip understands English and Tagalog only for now."
+            raise Stop("This video sounds like %s. %s If that's wrong, tap Make clips again to go on anyway." % (name, tip))
 
 
 def whisper(job, model, wav, extra, on_part=None):
@@ -267,12 +257,12 @@ def whisper(job, model, wav, extra, on_part=None):
     args = ["-m", model, "-f", wav, "-t", str(job.threads), "-of", out, "-np", "-pp",
             "-l", job.lang] + extra
     try:
-        job.run([job.ai(job.whisper)] + args, on_line=line, cpus=job.cores)
+        job.run([job.ai(job.whisper)] + args, on_line=line)
     except WrongChip:
         if not job.quick:
             raise
         job.quick = False
-        job.run([job.whisper] + args, on_line=line, cpus=job.cores)
+        job.run([job.whisper] + args, on_line=line)
     data = load_json(out + ".json")
     os.remove(out + ".json")
     return data.get("transcription", [])
@@ -513,8 +503,6 @@ class LocalAI:
             [job.ai(job.llama), "-m", job.model("qwen2.5-1.5b-instruct-q4_k_m.gguf"), "-c", "3072", "-np", "1",
              "-t", str(job.threads), "--host", "127.0.0.1", "--port", str(PORT)],
             stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, cwd=job.work)
-        if job.cores:
-            pin(self.proc.pid, job.cores)
         job.proc = self.proc
         for _ in range(180):
             if job.cancelled:
@@ -838,6 +826,7 @@ def plain(s):
     return re.sub(r"\s+", " ", s).strip()
 
 
+MEME = (560, 1640)       # where the picture sits in the white meme layout
 PLACES = {"low": 1660, "normal": 1480, "high": 1190}
 SIZES = {"small": 0.8, "medium": 1.0, "large": 1.22}
 # colours are written blue-green-red, as subtitle files want them
@@ -847,10 +836,12 @@ LOOKS = {
     "fill": {"hit": "B45CFF", "stay": True},                            # words stay coloured once spoken
     "box": {"hit": "101010", "edge": "00E5FF", "bord": 15, "shadow": 0},  # black word on a yellow patch
     "pop": {"size": 150, "words": 1, "chars": 12, "bounce": True},      # one big word at a time
+    "neon": {"font": "Poppins", "size": 108, "words": 4, "chars": 16, "glow": True},     # glowing words in changing colours
     "clean": {"font": "Poppins", "size": 66, "caps": False, "bord": 4, "shadow": 2, "words": 6, "chars": 30},
 }
 PLAIN = {"font": "Anton", "size": 104, "caps": True, "hit": "", "edge": "", "bord": 8, "shadow": 3,
-         "words": 4, "chars": 18, "stay": False, "bounce": False}
+         "words": 4, "chars": 18, "stay": False, "bounce": False, "glow": False}
+NEON = ("FFF000", "00F0FF", "FF30E0", "40FF30", "2860FF")
 
 
 def group_words(words, most=4, chars=18):
@@ -867,7 +858,7 @@ def group_words(words, most=4, chars=18):
     return groups
 
 
-def make_ass(path, words, title, dur, place="normal", look="marker", size="medium", until=None):
+def make_ass(path, words, title, dur, place="normal", look="marker", size="medium", until=None, hits=(), meme=False):
     k = dict(PLAIN, **LOOKS.get(look, {}))
     scale = SIZES.get(size, 1.0)
     head = """[Script Info]
@@ -880,6 +871,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Word,%s,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,%d,0,0,0,100,100,1,0,1,%d,%d,2,70,70,440,1
+Style: Meme,Poppins,100,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,1,0,0,2,80,80,1370,1
 Style: Title,Anton,74,&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,16,0,8,110,110,270,1
 
 [Events]
@@ -887,9 +879,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """ % (k["font"], round(k["size"] * scale), -1 if k["font"] == "Poppins" else 0,
        8 if look == "box" else k["bord"], k["shadow"])
     lines = []
-    if title:
-        lines.append("Dialogue: 1,%s,%s,Title,,0,0,0,,%s" % (
+    if title and meme:
+        lines.append("Dialogue: 2,%s,%s,Meme,,0,0,0,,%s" % (ass_time(0), ass_time(dur), ass_text(title)))
+    elif title:
+        lines.append("Dialogue: 2,%s,%s,Title,,0,0,0,,%s" % (
             ass_time(0), ass_time(min(dur, until or dur)), ass_text(title)))
+    top, bottom = MEME if meme else (0, 1920)
+    for t, kind in hits:            # a flash of light over the picture that fades away
+        colour, start, ms = ("2020FF", "70", 550) if kind == "boom" else ("FFFFFF", "38", 260)
+        lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,{\\an7\\pos(0,0)\\bord0\\shad0\\fscx100\\fscy100\\1c&H%s&\\1a&H%s&"
+                     "\\t(0,%d,\\1a&HFF&)\\p1}m 0 %d l 1080 %d 1080 %d 0 %d{\\p0}" % (
+                         ass_time(t), ass_time(t + ms / 1000.0), colour, start, ms, top, top, bottom, bottom))
 
     def paint(word, on):
         t = ass_text(plain(word))
@@ -906,36 +906,97 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     for gi, g in enumerate(groups):
         limit = groups[gi + 1][0][0] if gi + 1 < len(groups) else dur
         end = min(limit, g[-1][1] + 0.35)
-        turns = [(g[0][0], end, -1)] if not k["hit"] else [
+        turns = [(g[0][0], end, -1)] if not k["hit"] and not k["glow"] else [
             (w[0], g[i + 1][0] if i + 1 < len(g) else end, i) for i, w in enumerate(g)]
         for a, b, i in turns:
             begin = max(free, a)
             free = stop = max(begin + 0.04, b)
             text = " ".join(paint(x[2], j == i or (k["stay"] and j < i)) for j, x in enumerate(g))
             move = "\\fscx78\\fscy78\\t(0,80,\\fscx108\\fscy108)\\t(80,150,\\fscx100\\fscy100)" if k["bounce"] else ""
-            lines.append("Dialogue: 0,%s,%s,Word,,0,0,0,,{%s%s}%s" % (ass_time(begin), ass_time(stop), spot, move, text))
+            if k["glow"]:           # words light up one after the other; a blurred copy behind makes the glow
+                shade = NEON[gi % len(NEON)]
+                said = [ass_text(plain(x[2])).upper() for x in g]
+                text = " ".join(said[:i + 1]) + ("{\\alpha&HFF&} " + " ".join(said[i + 1:]) if said[i + 1:] else "")
+                lines.append("Dialogue: 1,%s,%s,Word,,0,0,0,,{%s\\1c&H%s&\\3c&H%s&\\bord16\\blur18\\shad0\\3a&H40&}%s" % (
+                    ass_time(begin), ass_time(stop), spot, shade, shade, text))
+                move = "\\1c&H%s&\\3c&H202020&\\bord3\\shad0" % shade
+            lines.append("Dialogue: 1,%s,%s,Word,,0,0,0,,{%s%s}%s" % (ass_time(begin), ass_time(stop), spot, move, text))
     with open(path, "w", encoding="utf-8") as f:
         f.write(head + "\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------- video
-def render(job, start, dur, fps, at, span, text, out):
+def find_hits(job, c, exc):
+    """The punches of a clip: strong words and loud moments, a few seconds apart."""
+    found = []
+    for a, b, w in c["words"]:
+        if a < 0.8 or a > c["dur"] - 0.8:
+            continue
+        i = int((c["start"] + a) / STEP)
+        v = 1.6 * bool(HOOKS.search(w) or EMOTION.search(w)) + 2.0 * bool(REACT.search(w)) + 1.0 * w.endswith("!")
+        found.append((v + max(exc[i:i + 2] or [0.0]) / 4.0, a))
+    picked = []
+    for v, a in sorted(found, reverse=True):
+        if v >= 1.2 and all(abs(a - b) > 2.6 for b in picked):
+            picked.append(a)
+        if len(picked) >= c["dur"] / 4.5:
+            break
+    strongest = picked[:max(1, len(picked) // 3)]
+    return [(a, "boom" if a in strongest else "flash") for a in sorted(picked)]
+
+
+def zoom(hits):
+    """The picture jumps closer on a punch, then settles; every second time it stays a little closer."""
+    parts, level = [(0.0, 1.0, 0.0)], 1.0
+    for t, kind in hits:
+        level = 1.1 if level == 1.0 else 1.0
+        parts.append((t, level, 0.14 if kind == "boom" else 0.09))
+    expr = ""
+    for n in range(len(parts) - 1, -1, -1):
+        t, level, kick = parts[n]
+        now = "%.2f+%.2f*max(0,1-(it-%.2f)/0.3)" % (level, kick, t) if kick else "%.2f" % level
+        expr = "if(lt(it,%.2f),%s,%s)" % (parts[n + 1][0], now, expr) if expr else now
+    return expr
+
+
+def render(job, start, dur, fps, at, span, text, out, hits=()):
     w, h = (720, 1280) if job.small else (1080, 1920)
     slow = "fps=30," if fps > 31 else ""        # first, so that dropped frames cost nothing
-    if job.style == "center" or 0.5 < job.shape < 0.63:      # already upright: nothing to blur
+
+    def punch(wide, high):
+        if not hits:
+            return ""
+        rate = "30" if fps > 31 or fps < 10 else "%.3f" % fps
+        return ",format=yuv420p,fps=%s,zoompan=z='%s':d=1:x='iw/2-iw/zoom/2':y='ih/2.3-ih/zoom/2.3':s=%dx%d:fps=%s" % (
+            rate, zoom(hits), wide, high, rate)
+    if job.style == "meme":
+        top, bottom = (round(x * h / 1920) for x in MEME)
+        base = ("[0:v:0]%scrop='min(iw,ih)':'min(iw,ih)':(iw-ow)/2:(ih-oh)*0.3,scale=%d:%d%s,pad=%d:%d:0:%d:white,setsar=1[v0]" % (
+            slow, w, bottom - top, punch(w, bottom - top), w, h, top))
+    elif job.style == "center" or 0.5 < job.shape < 0.63:      # already upright: nothing to blur
         # cut first, then resize: far fewer pixels to work on
-        base = ("[0:v:0]%scrop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d,setsar=1[v0]" % (slow, w, h))
+        base = ("[0:v:0]%scrop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d%s,setsar=1[v0]" % (slow, w, h, punch(w, h)))
     else:
         side = "crop='min(iw,ih*4/3)':ih," if job.style == "blur" else ""
         base = ("[0:v:0]%ssplit[x][y];"
                 "[x]crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d,boxblur=8:2,eq=brightness=-0.12,"
                 "scale=%d:%d:flags=fast_bilinear,setsar=1[bg];"
                 "[y]%sscale=%d:%d:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fg];"
-                "[bg][fg]overlay=(W-w)/2:(H-h)/2[v0]" % (slow, w // 4, h // 4, w, h, side, w, h))
+                "[bg][fg]overlay=(W-w)/2:(H-h)/2%s[v0]" % (slow, w // 4, h // 4, w, h, side, w, h, punch(w, h)))
+    graph = base + ";[v0]ass=clip.ass:fontsdir=fonts,format=yuv420p[v];[0:a:0]aresample=44100,aformat=channel_layouts=stereo"
+    if hits:                        # short sounds, made here, so nobody owns them
+        graph += "[talk]"
+        for n, (t, kind) in enumerate(hits):
+            sound = ("aevalsrc='0.55*sin(2*PI*(48*t-9*exp(-12*t)))*exp(-5*t)':d=0.7:s=44100" if kind == "boom" else
+                     "anoisesrc=d=0.34:c=white:a=0.3:r=44100,highpass=f=900,lowpass=f=6500,afade=t=in:d=0.2,afade=t=out:st=0.2:d=0.14")
+            early = 0 if kind == "boom" else 0.2
+            graph += ";%s,aformat=channel_layouts=stereo,adelay=%d:all=1[s%d]" % (sound, 1000 * max(0, t - early), n)
+        graph += ";[talk]%samix=inputs=%d:duration=first:normalize=0" % ("".join("[s%d]" % n for n in range(len(hits))), len(hits) + 1)
+    graph += ",loudnorm=I=-14:TP=-1.5,aresample=44100[a]"
     ffmpeg(job, ["-ss", "%.3f" % start, "-t", "%.3f" % dur] + job.source() +
-           ["-filter_complex", base + ";[v0]ass=clip.ass:fontsdir=fonts,format=yuv420p[v]", "-map", "[v]", "-map", "0:a:0",
+           ["-filter_complex", graph, "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "ultrafast" if job.fast else "superfast", "-crf", "21",
-            "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "160k",
+            "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "160k", "-t", "%.3f" % dur,
             "-movflags", "+faststart", out], 5, dur, at, span, text)
 
 
@@ -1012,14 +1073,15 @@ def make(job):
         os.replace(os.path.join(job.work, "audio.tmp.wav"), wav)
     loud = job.loud = loudness(job, wav)
 
-    tune(job, wav)
+    check_language(job, wav, total, loud)
+    exc = excitement(loud)
     segs = rough_transcript(job, wav, total, loud)
     sents = to_sentences(list(split_quiet(segs, loud)) if job.lang == "tl" else segs)
     job.info["words"] = sum(len(s["text"].split()) for s in sents)
     if not sents:
         raise Stop("I couldn't hear clear speech in this video, so there was nothing to clip.")
 
-    cands = candidates(sents, excitement(loud), job.shortest, job.longest, max(job.clips + 2, job.clips * 2))
+    cands = candidates(sents, exc, job.shortest, job.longest, max(job.clips + 2, job.clips * 2))
     job.info["checked"] = len(cands)
     if not cands:
         raise Stop("No part had enough talking for clips this long. Try a shorter clip length.")
@@ -1066,15 +1128,17 @@ def make(job):
         title = plain(str(c["title"])).strip("\"' .")
         if len(title) > 70:
             title = title[:69].rsplit(" ", 1)[0].strip(" ,") + "\u2026"
-        tag = key("%.2f %.2f %s %s %s %s %s %s %s %s" % (
-            c["a"], c["b"], job.style, job.small, job.title, job.place, job.look, job.letters, job.fast, title))
+        tag = key("%.2f %.2f %s %s %s %s %s %s %s %s %s" % (
+            c["a"], c["b"], job.hype, job.style, job.small, job.title, job.place, job.look, job.letters, job.fast, title))
         if tag not in done:
             start, dur = c["start"], c["dur"]
+            hits = find_hits(job, c, exc) if job.hype else []
             make_ass(os.path.join(job.work, "clip.ass"), [] if job.look == "none" else c["words"],
-                     "" if job.title == "off" else title, dur, job.place, job.look, job.letters, 3.0 if job.title == "start" else dur)
+                     "" if job.title == "off" else title, dur, job.place, job.look, job.letters, 3.0 if job.title == "start" else dur,
+                     hits, job.style == "meme")
             safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
             out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
-            render(job, start, dur, fps, i / n, 1.0 / n, text, out)
+            render(job, start, dur, fps, i / n, 1.0 / n, text, out, hits)
             tags = [re.sub(r"\W+", "", str(t)) for t in c.get("hashtags") or []]
             info = {"title": title, "caption": str(c.get("caption", "")),
                     "hashtags": " ".join("#" + t for t in tags if t),
