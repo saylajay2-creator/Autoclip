@@ -261,11 +261,14 @@ private fun Make(picked: MutableState<Source?>, status: Status, report: () -> Un
                 change(set.copy(shortest = it, longest = mapOf(15 to 30, 25 to 60, 45 to 90)[it]!!))
             }
             Looks(set.style) { change(set.copy(style = it)) }
+            Choice("Speed", listOf(true to "Fast", false to "Best quality"), set.fast) { change(set.copy(fast = it)) }
+            Body(if (set.fast) "Much quicker. Titles are real lines from the video. Subtitles get more words wrong, most of all in Tagalog."
+                else "Listens twice and lets the AI rate moments and write titles. Takes several times longer.")
+            Choice("Title on the video", listOf("start" to "First 3 s", "all" to "Whole clip", "off" to "Off"), set.title) { change(set.copy(title = it)) }
             Captions(set.look) { change(set.copy(look = it)) }
             Choice("Subtitle size", listOf("small" to "Small", "medium" to "Medium", "large" to "Large"), set.letters) { change(set.copy(letters = it)) }
             Choice("Subtitle height", listOf("low" to "Low", "normal" to "Normal", "high" to "High"), set.place) { change(set.copy(place = it)) }
             Column {
-                Switchy("Show the title on the video", null, set.title) { change(set.copy(title = it)) }
                 Switchy("Faster, smaller clips", "720p instead of 1080p", set.small) { change(set.copy(small = it)) }
                 Switchy("Quick test", "Only use the first 5 minutes", set.test) { change(set.copy(test = it)) }
             }
@@ -340,7 +343,7 @@ private fun Captions(now: String, set: (String) -> Unit) {
     val white = Color.White
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Subtitle style", fontSize = 16.sp, fontWeight = FontWeight.Medium)
-        listOf("marker" to "Yellow word", "green" to "Green word", "fill" to "Fill pink", "box" to "Yellow box", "pop" to "One big word", "clean" to "Clean")
+        listOf("marker" to "Yellow word", "green" to "Green word", "fill" to "Fill pink", "box" to "Yellow box", "pop" to "One big word", "clean" to "Clean", "none" to "No subtitles")
             .chunked(2).forEach { pair ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     pair.forEach { (id, name) ->
@@ -352,6 +355,7 @@ private fun Captions(now: String, set: (String) -> Unit) {
                                 val a = TextStyle(fontFamily = anton, fontSize = 20.sp, color = white)
                                 when (id) {
                                     "pop" -> Text("WOW", style = a.copy(fontSize = 30.sp))
+                                    "none" -> Text("Video already has them", style = a.copy(fontFamily = poppins, fontSize = 11.sp, color = Color(0xFFC9CDD3)))
                                     "clean" -> Text("Like this one", style = a.copy(fontFamily = poppins, fontSize = 14.sp))
                                     else -> {
                                         Text("LIKE ", style = a.copy(color = if (id == "fill") Color(0xFFFF5CB4) else white))
@@ -364,6 +368,7 @@ private fun Captions(now: String, set: (String) -> Unit) {
                             }
                             Text(name, Modifier.padding(top = 6.dp), fontSize = 13.sp, color = if (on) Paper else Quiet)
                         }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }

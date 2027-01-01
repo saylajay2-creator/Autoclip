@@ -77,7 +77,7 @@ get ffmpeg FFmpeg/FFmpeg n7.1.1
     --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --strip="$STRIP" --nm="$NM" \
     --pkg-config=pkg-config --pkg-config-flags=--static \
     --enable-gpl --enable-libx264 --enable-libass --enable-libfreetype --enable-libharfbuzz --enable-libfribidi --enable-libdav1d \
-    --enable-pic --enable-small --disable-doc --disable-ffplay --disable-debug --disable-vulkan \
+    --enable-pic --disable-doc --disable-ffplay --disable-debug --disable-vulkan \
     --disable-network --disable-jni --disable-mediacodec --disable-indevs --disable-outdevs \
     --disable-encoders --enable-encoder=libx264,aac,pcm_s16le,wrapped_avframe,mjpeg,png \
     --disable-muxers --enable-muxer=mp4,mov,wav,null,image2 \

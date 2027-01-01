@@ -12,6 +12,6 @@ fd = os.open(video, os.O_RDONLY) if "fd" in sys.argv else -1
 t = time.time()
 r = json.loads(clipper.main(json.dumps(dict(zip(["ffmpeg", "ffprobe", "whisper", "llama"], tools), home=home,
     path=video, fd=fd, name=os.path.basename(video), size=os.path.getsize(video), clips=3, shortest=15, longest=30,
-    minutes=0, style=os.environ.get("STYLE", "blur"), small="small" in sys.argv, title=True, place="high", lang=os.environ.get("SPEAK", "en"), look=os.environ.get("LOOK", "marker"), letters="medium", threads=os.cpu_count())), Listener()))
+    minutes=0, style=os.environ.get("STYLE", "blur"), small="small" in sys.argv, title="start", fast=os.environ.get("MODE", "best") == "fast", place="high", lang=os.environ.get("SPEAK", "en"), look=os.environ.get("LOOK", "marker"), letters="medium", threads=os.cpu_count())), Listener()))
 print(json.dumps(r, indent=1), "\n%.0f seconds" % (time.time() - t))
 sys.exit(0 if r.get("clips") else 1)

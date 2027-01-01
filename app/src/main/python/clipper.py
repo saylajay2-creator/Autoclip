@@ -29,6 +29,26 @@ def chip_is_quick():
     return bool(lines) and all("asimddp" in x and "asimdhp" in x for x in lines)
 
 
+def big_cores():
+    """Phones have a few strong and a few weak cores. The AI waits for its slowest helper, so weak ones hurt."""
+    speed = {}
+    for n in range(os.cpu_count() or 1):
+        try:
+            with open("/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq" % n) as f:
+                speed[n] = int(f.read())
+        except (OSError, ValueError):
+            return []
+    strong = [n for n in speed if speed[n] > min(speed.values())]
+    return strong if 2 <= len(strong) <= 6 else []
+
+
+def pin(pid, cpus):
+    try:
+        os.sched_setaffinity(pid, cpus)
+    except (OSError, AttributeError, ValueError):
+        pass
+
+
 class Job:
     """Paths, settings and the running program for one video."""
     cancelled = False
@@ -39,6 +59,7 @@ class Job:
         self.listener = listener
         self.last = 0.0
         self.quick = chip_is_quick()
+        self.cores = []             # which processor cores the AI should use, once that is measured
         self.info = {"heard": 0.0}       # facts for the report screen
 
     def model(self, name):
@@ -63,12 +84,14 @@ class Job:
             self.last = now
             self.listener.onProgress(int(step), float(max(0.0, min(1.0, fraction))), text)
 
-    def run(self, cmd, cwd=None, on_line=None):
+    def run(self, cmd, cwd=None, on_line=None, cpus=None):
         if self.cancelled:
             raise Cancelled()
         p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, pass_fds=[self.fd] if self.fd >= 0 else [])
         self.proc = p
+        if cpus:
+            pin(p.pid, cpus)
         out, err = [], []
 
         def drain(pipe, keep):
@@ -155,6 +178,12 @@ def probe(job):
     except (ValueError, ZeroDivisionError):
         fps = 30.0
     try:
+        w, h = int(video[0]["width"]), int(video[0]["height"])
+        turned = any(abs(int(d.get("rotation", 0))) % 180 == 90 for d in video[0].get("side_data_list", []))
+        job.shape = h / w if turned else w / h       # width for each unit of height
+    except (KeyError, ValueError, ZeroDivisionError):
+        job.shape = 16 / 9
+    try:
         return float(info["format"]["duration"]), fps
     except (KeyError, ValueError):
         raise Stop("Couldn't read how long that video is. It may be damaged or still downloading.")
@@ -201,6 +230,33 @@ def chunk_points(total, loud):
     return points
 
 
+def tune(job, wav):
+    """Once per phone: which number and choice of cores is really the quickest?"""
+    path = os.path.join(job.home, "tune.json")
+    best = cached(path)
+    if not best:
+        job.progress(1, 0.5, "checking the fastest way on this phone, only once", True)
+        part = os.path.join(job.work, "tune.wav")
+        ffmpeg(job, ["-t", "12", "-i", wav, "-c", "copy", part])
+        strong, n = big_cores(), os.cpu_count() or 4
+        ways = [(4, [])] + ([(len(strong), strong)] if strong else []) + ([(n, [])] if n > 4 else [])
+        model = next((job.model(m) for m in ("ggml-base.en-q5_1.bin", "ggml-base-tl-q5_1.bin")
+                      if os.path.exists(job.model(m))), None)
+        times = []
+        for threads, cores in ways:
+            job.threads, job.cores = threads, cores
+            began = time.time()
+            whisper(job, model, part, ["-oj", "-bs", "1", "-bo", "1"])
+            times.append((time.time() - began, threads, cores))
+        os.remove(part)
+        took, threads, cores = min(times)
+        best = {"threads": threads, "cores": cores,
+                "note": ", ".join("%d%s: %.1f s" % (t, " strong" if c else "", s) for s, t, c in times)}
+        save_json(path, best)
+    job.threads, job.cores = best["threads"], best["cores"]
+    job.info["tune"] = best["note"]
+
+
 def whisper(job, model, wav, extra, on_part=None):
     out = os.path.join(job.work, "heard")
 
@@ -211,15 +267,21 @@ def whisper(job, model, wav, extra, on_part=None):
     args = ["-m", model, "-f", wav, "-t", str(job.threads), "-of", out, "-np", "-pp",
             "-l", job.lang] + extra
     try:
-        job.run([job.ai(job.whisper)] + args, on_line=line)
+        job.run([job.ai(job.whisper)] + args, on_line=line, cpus=job.cores)
     except WrongChip:
         if not job.quick:
             raise
         job.quick = False
-        job.run([job.whisper] + args, on_line=line)
+        job.run([job.whisper] + args, on_line=line, cpus=job.cores)
     data = load_json(out + ".json")
     os.remove(out + ".json")
     return data.get("transcription", [])
+
+
+def quickest(job, model):
+    """The same AI in a slightly larger file is about a quarter faster. Used when the app could fetch it."""
+    other = job.model(model.replace("-q5_1", "-q8_0"))
+    return other if os.path.exists(other) else job.model(model)
 
 
 def english_scan(job, total):
@@ -252,7 +314,7 @@ def rough_transcript(job, wav, total, loud):
             part(0.0)
             wavpart = os.path.join(job.work, "part.wav")
             ffmpeg(job, ["-ss", "%.3f" % a, "-t", "%.3f" % (b - a), "-i", wav, "-c", "copy", wavpart])
-            raw = whisper(job, job.model(model), wavpart,
+            raw = whisper(job, quickest(job, model), wavpart,
                           ["-oj", "-mc", "0", "-bs", "1", "-bo", "1",
                            "--vad", "-vm", job.model("silero-vad.bin")], part)
             job.info["heard"] += b - a
@@ -451,6 +513,8 @@ class LocalAI:
             [job.ai(job.llama), "-m", job.model("qwen2.5-1.5b-instruct-q4_k_m.gguf"), "-c", "3072", "-np", "1",
              "-t", str(job.threads), "--host", "127.0.0.1", "--port", str(PORT)],
             stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, cwd=job.work)
+        if job.cores:
+            pin(self.proc.pid, job.cores)
         job.proc = self.proc
         for _ in range(180):
             if job.cancelled:
@@ -601,6 +665,16 @@ def strong_lines(text):
     return good or [" ".join(text.split()[:8]).strip(" ,.") + "\u2026"]
 
 
+def own_words(clip, lang):
+    """A title without any AI: the strongest real line of the speaker."""
+    lines = strong_lines(clip["text"])
+    title = lines[0]
+    more = next((x for x in lines if x != title), " ".join(clip["text"].split()[:14]).strip(" ,."))
+    more += "" if more[-1:] in ".!?" else "."
+    return {"title": title[:1].upper() + title[1:], "caption": more[:1].upper() + more[1:],
+            "hashtags": ["pinoy", "tagalog", "fyp"] if lang == "tl" else ["shorts", "clips", "fyp"]}
+
+
 def tagalog_copy(clip, ai):
     """Small AIs write poor Tagalog, so the title is a real line of the speaker. The AI only chooses."""
     lines = strong_lines(clip["text"])
@@ -652,6 +726,9 @@ def words_from(raw):
                 continue
             off = t.get("offsets", seg["offsets"])
             a, b = off["from"] / 1000.0, off["to"] / 1000.0
+            if t.get("t_dtw", -1) >= 0:         # the moment this bit of the word is really heard
+                a = t["t_dtw"] / 100.0
+                b = a + 0.28
             if text.startswith(" ") or new_seg or not words:
                 words.append([a, b, text])
             else:
@@ -674,6 +751,8 @@ def words_from(raw):
                 out[-1][2] += w
             continue
         a = max(a, out[-1][0] + 0.04) if out else a
+        if out:
+            out[-1][1] = min(out[-1][1], max(a, out[-1][0] + 0.04))
         out.append([a, max(b, a + 0.08), w])
     return out
 
@@ -785,7 +864,7 @@ def group_words(words, most=4, chars=18):
     return groups
 
 
-def make_ass(path, words, title, dur, place="normal", look="marker", size="medium"):
+def make_ass(path, words, title, dur, place="normal", look="marker", size="medium", until=None):
     k = dict(PLAIN, **LOOKS.get(look, {}))
     scale = SIZES.get(size, 1.0)
     head = """[Script Info]
@@ -806,7 +885,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
        8 if look == "box" else k["bord"], k["shadow"])
     lines = []
     if title:
-        lines.append("Dialogue: 1,%s,%s,Title,,0,0,0,,%s" % (ass_time(0), ass_time(dur), ass_text(title)))
+        lines.append("Dialogue: 1,%s,%s,Title,,0,0,0,,%s" % (
+            ass_time(0), ass_time(min(dur, until or dur)), ass_text(title)))
 
     def paint(word, on):
         t = ass_text(plain(word))
@@ -839,19 +919,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 def render(job, start, dur, fps, at, span, text, out):
     w, h = (720, 1280) if job.small else (1080, 1920)
     slow = "fps=30," if fps > 31 else ""        # first, so that dropped frames cost nothing
-    if job.style == "center":
+    if job.style == "center" or 0.5 < job.shape < 0.63:      # already upright: nothing to blur
         # cut first, then resize: far fewer pixels to work on
         base = ("[0:v:0]%scrop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d,setsar=1[v0]" % (slow, w, h))
     else:
         side = "crop='min(iw,ih*4/3)':ih," if job.style == "blur" else ""
         base = ("[0:v:0]%ssplit[x][y];"
-                "[x]crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d,boxblur=8:2,"
-                "scale=%d:%d,eq=brightness=-0.12,setsar=1[bg];"
+                "[x]crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=%d:%d,boxblur=8:2,eq=brightness=-0.12,"
+                "scale=%d:%d:flags=fast_bilinear,setsar=1[bg];"
                 "[y]%sscale=%d:%d:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fg];"
                 "[bg][fg]overlay=(W-w)/2:(H-h)/2[v0]" % (slow, w // 4, h // 4, w, h, side, w, h))
     ffmpeg(job, ["-ss", "%.3f" % start, "-t", "%.3f" % dur] + job.source() +
            ["-filter_complex", base + ";[v0]ass=clip.ass:fontsdir=fonts,format=yuv420p[v]", "-map", "[v]", "-map", "0:a:0",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-c:v", "libx264", "-preset", "ultrafast" if job.fast else "superfast", "-crf", "21",
             "-af", "loudnorm=I=-14:TP=-1.5", "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "160k",
             "-movflags", "+faststart", out], 5, dur, at, span, text)
 
@@ -859,16 +939,21 @@ def render(job, start, dur, fps, at, span, text, out):
 def hear_again(job, c, total, wav, on_part):
     """The exact words of a chosen clip, and where it should start and end."""
     wide = max(0.0, c["a"] - 2.5)
-    path = os.path.join(job.work, "words-%s.json" % key("%.2f %.2f %s" % (c["a"], c["b"], job.lang)))
+    # "dtw" follows the sound itself. Without it the words come up to a second too early.
+    if job.fast or job.look == "none":          # the small model is enough to find where to cut
+        model, kind = ("ggml-base-tl-q5_1.bin", "base") if job.lang == "tl" else ("ggml-base.en-q5_1.bin", "base.en")
+    elif job.lang == "tl":                      # Tagalog needs the big one to be right most of the time
+        model, kind = "ggml-large-v3-turbo-q5_0.bin", "large.v3.turbo"
+    else:
+        model, kind = "ggml-small.en-q5_1.bin", "small.en"
+    path = os.path.join(job.work, "exact-%s.json" % key("%.2f %.2f %s" % (c["a"], c["b"], model)))
     if not os.path.exists(path):
         # listen with the better model, a little wider than the clip
         part = os.path.join(job.work, "clip.wav")
-        ffmpeg(job, ["-ss", "%.3f" % wide, "-t", "%.3f" % (min(total, c["b"] + 2.5) - wide),
+        ffmpeg(job, ["-ss", "%.3f" % wide, "-t", "%.3f" % (min(total, c["b"] + 3.2) - wide),
                      "-i", wav, "-c", "copy", part])
-        model, extra = "ggml-small.en-q5_1.bin", ["-ojf"]
-        if job.lang == "tl":        # Tagalog needs the big one to be right most of the time
-            model, extra = "ggml-large-v3-turbo-q5_0.bin", ["-ojf", "-bs", "1", "-bo", "1"]
-        save_json(path, words_from(whisper(job, job.model(model), part, extra, on_part)))
+        extra = ["-ojf", "-dtw", kind, "-nfa"] + ([] if kind == "small.en" else ["-bs", "1", "-bo", "1"])
+        save_json(path, words_from(whisper(job, quickest(job, model), part, extra, on_part)))
         os.remove(part)
     words = drop_ghosts(load_json(path), job.loud, wide)
     exact = line_up(words, c["text"], c["a"] - wide, c["b"] - wide) or snap(words, c["a"] - wide, c["b"] - wide)
@@ -918,6 +1003,7 @@ def make(job):
         os.replace(os.path.join(job.work, "audio.tmp.wav"), wav)
     loud = job.loud = loudness(job, wav)
 
+    tune(job, wav)
     segs = rough_transcript(job, wav, total, loud)
     sents = to_sentences(list(split_quiet(segs, loud)) if job.lang == "tl" else segs)
     job.info["words"] = sum(len(s["text"].split()) for s in sents)
@@ -929,13 +1015,15 @@ def make(job):
     if not cands:
         raise Stop("No part had enough talking for clips this long. Try a shorter clip length.")
     job.progress(3, 0.0, "", True)
-    ai = LocalAI(job)
-    try:
-        rate(job, cands, ai)
-        job.info["rated"] = sum(c["ai"] is not None for c in cands)
-    finally:
-        ai.close()          # frees memory before the bigger speech model loads
-        job.proc = None
+    job.info["rated"] = 0
+    if not job.fast:            # the candidates already come with the best first
+        ai = LocalAI(job)
+        try:
+            rate(job, cands, ai)
+            job.info["rated"] = sum(c["ai"] is not None for c in cands)
+        finally:
+            ai.close()          # frees memory before the bigger speech model loads
+            job.proc = None
     chosen = cands[:job.clips]
     for i, c in enumerate(chosen):
         c["said"] = c["text"]
@@ -946,14 +1034,18 @@ def make(job):
                 break
             c.update(more)
     job.progress(4, 0.7, "", True)
-    ai = LocalAI(job)
-    try:
-        for i, c in enumerate(chosen):
-            job.progress(4, 0.7 + 0.3 * i / len(chosen), "", True)
-            c.update(write_copy(job, c, ai))
-    finally:
-        ai.close()
-        job.proc = None
+    if job.fast:
+        for c in chosen:
+            c.update(own_words(c, job.lang))
+    else:
+        ai = LocalAI(job)
+        try:
+            for i, c in enumerate(chosen):
+                job.progress(4, 0.7 + 0.3 * i / len(chosen), "", True)
+                c.update(write_copy(job, c, ai))
+        finally:
+            ai.close()
+            job.proc = None
 
     donepath = os.path.join(job.work, "done.json")
     done = cached(donepath)
@@ -965,11 +1057,12 @@ def make(job):
         title = plain(str(c["title"])).strip("\"' .")
         if len(title) > 70:
             title = title[:69].rsplit(" ", 1)[0].strip(" ,") + "\u2026"
-        tag = key("%.2f %.2f %s %s %s %s %s %s %s" % (
-            c["a"], c["b"], job.style, job.small, job.title, job.place, job.look, job.letters, title))
+        tag = key("%.2f %.2f %s %s %s %s %s %s %s %s" % (
+            c["a"], c["b"], job.style, job.small, job.title, job.place, job.look, job.letters, job.fast, title))
         if tag not in done:
             start, dur = c["start"], c["dur"]
-            make_ass(os.path.join(job.work, "clip.ass"), c["words"], title if job.title else "", dur, job.place, job.look, job.letters)
+            make_ass(os.path.join(job.work, "clip.ass"), [] if job.look == "none" else c["words"],
+                     "" if job.title == "off" else title, dur, job.place, job.look, job.letters, 3.0 if job.title == "start" else dur)
             safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
             out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
             render(job, start, dur, fps, i / n, 1.0 / n, text, out)

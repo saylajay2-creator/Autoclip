@@ -41,7 +41,7 @@ class ClipService : Service() {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 .putExtra("name", video.name).putExtra("size", video.size)
                 .putExtra("clips", s.clips).putExtra("shortest", s.shortest).putExtra("longest", s.longest)
-                .putExtra("style", s.style).putExtra("title", s.title).putExtra("small", s.small).putExtra("test", s.test)
+                .putExtra("style", s.style).putExtra("title", s.title).putExtra("fast", s.fast).putExtra("small", s.small).putExtra("test", s.test)
                 .putExtra("place", s.place).putExtra("lang", s.lang).putExtra("look", s.look).putExtra("letters", s.letters))
 
         fun stop() {
@@ -106,7 +106,7 @@ class ClipService : Service() {
 
     private fun clip(i: Intent): Status {
         Models.unpack(this)
-        if (i.getStringExtra("lang") != "tl") Models.quickScan(this) { stopped }
+        Models.quicker(this, i.getStringExtra("lang") ?: "en") { stopped }
         if (!Python.isStarted()) Python.start(AndroidPlatform(this))
         val uri = i.data ?: return Status.Failed("No video was chosen.")
         val name = i.getStringExtra("name") ?: "video"
@@ -131,7 +131,7 @@ class ClipService : Service() {
                 .put("whisper", "$bin/libwhisper.so").put("llama", "$bin/libllama.so")
                 .put("clips", i.getIntExtra("clips", 5)).put("shortest", i.getIntExtra("shortest", 25))
                 .put("longest", i.getIntExtra("longest", 60)).put("style", i.getStringExtra("style"))
-                .put("title", i.getBooleanExtra("title", true)).put("small", i.getBooleanExtra("small", false))
+                .put("title", i.getStringExtra("title") ?: "start").put("fast", i.getBooleanExtra("fast", true)).put("small", i.getBooleanExtra("small", false))
                 .put("minutes", if (i.getBooleanExtra("test", false)) 5 else 0)
                 .put("threads", 4).put("place", i.getStringExtra("place") ?: "normal")
                 .put("lang", i.getStringExtra("lang") ?: "en").put("look", i.getStringExtra("look") ?: "marker")
@@ -186,6 +186,8 @@ class ClipService : Service() {
         rows += "Words heard" to f.optInt("words").toString()
         rows += "Moments" to "${f.optInt("checked")} checked, ${f.optInt("rated")} rated by AI"
         rows += "Listening" to f.optString("scan", "-")
+        rows += "Mode" to if (i.getBooleanExtra("fast", true)) "fast" else "best quality"
+        if (f.has("tune")) rows += "Cores tried" to f.optString("tune")
         rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, ${i.getStringExtra("look")}, " +
             if (i.getBooleanExtra("small", false)) "720p" else "1080p"
         rows += "Closed by phone" to Pending.closed(this).let { if (it == 0) "no" else "$it times, ${Pending.why(this)}" }

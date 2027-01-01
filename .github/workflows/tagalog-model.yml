@@ -27,5 +27,8 @@ jobs:
           mkdir g; python w/models/convert-h5-to-ggml.py m oai g > /dev/null
           wb/bin/whisper-quantize g/ggml-model.bin ggml-base-tl-q5_1.bin q5_1 | tail -1
           ls -la ggml-base-tl-q5_1.bin; sha256sum ggml-base-tl-q5_1.bin
-          gh release create tagalog-models ggml-base-tl-q5_1.bin -R "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
+          wb/bin/whisper-quantize g/ggml-model.bin ggml-base-tl-q8_0.bin q8_0 | tail -1
+          gh release view tagalog-models -R "${{ github.repository }}" > /dev/null 2>&1 ||
+          gh release create tagalog-models -R "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
             --title "Tagalog model for the app" --notes "Not the app itself. This is [arun100/whisper-base-tl-1](https://huggingface.co/arun100/whisper-base-tl-1) (Apache 2.0), a Whisper Base trained on Tagalog, converted for whisper.cpp and made smaller (q5_1). The app downloads it when you choose Tagalog."
+          gh release upload tagalog-models ggml-base-tl-q5_1.bin ggml-base-tl-q8_0.bin -R "${{ github.repository }}" --clobber

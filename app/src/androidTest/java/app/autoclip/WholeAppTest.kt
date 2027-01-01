@@ -82,7 +82,7 @@ class WholeAppTest {
     }
 
     @Test fun makesClips() {
-        Settings(clips = 3, shortest = 15, longest = 30, look = "box", letters = "large").save(app)
+        Settings(clips = 3, shortest = 15, longest = 30, look = "box", letters = "large", fast = false).save(app)
         open(null)
         shot("1-first-start")
         if (!Work.ready.value) {
