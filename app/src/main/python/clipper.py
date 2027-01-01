@@ -873,7 +873,7 @@ def group_words(words, most=4, chars=18):
     return groups
 
 
-def make_ass(path, words, title, dur, place="normal", look="marker", size="medium", until=None, hits=(), meme=False):
+def make_ass(path, words, title, dur, place="normal", look="marker", size="medium", until=None, hits=(), meme=False, high=270):
     k = dict(PLAIN, **LOOKS.get(look, {}))
     scale = SIZES.get(size, 1.0)
     head = """[Script Info]
@@ -887,12 +887,12 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Word,%s,%d,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,%d,0,0,0,100,100,1,0,1,%d,%d,2,70,70,440,1
 Style: Meme,Poppins,100,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,1,0,0,2,80,80,1370,1
-Style: Title,Anton,%d,&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,16,0,8,110,110,270,1
+Style: Title,Anton,%d,&H00101010,&H00101010,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,16,0,8,110,110,%d,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """ % (k["font"], round(k["size"] * scale), -1 if k["font"] == "Poppins" else 0,
-       8 if look == "box" else k["bord"], k["shadow"], 96 if len(title) <= 42 else 80)
+       8 if look == "box" else k["bord"], k["shadow"], 96 if len(title) <= 42 else 80, high)
     lines = []
     if title and meme:
         lines.append("Dialogue: 2,%s,%s,Meme,,0,0,0,,%s" % (ass_time(0), ass_time(dur), ass_text(title)))
@@ -1085,7 +1085,7 @@ def render(job, start, dur, fps, at, span, text, out, hits=(), shots=None):
         # cut first, then resize: far fewer pixels to work on
         left = ":x='iw*(%s)':y=0" % path_of(shots, job.shape) if shots else ""
         whole = [(a, b) for a, b, way in shots or [] if way is None]
-        base = "[0:v:0]%scrop='min(iw,ih*9/16)':'min(ih,iw*16/9)'%s,scale=%d:%d,setsar=1" % (slow, left, w, h)
+        base = "[0:v:0]%scrop='min(iw,ih*9/16)':'min(ih,iw*16/9)'%s,scale=%d:%d%s,setsar=1" % (slow, left, w, h, punch(w, h))
         if whole:                   # these shots lose too much when cut, so the whole picture goes over a blurred one
             on = "+".join("between(t,%.3f,%.3f)" % (a - 0.01, b - 0.011) for a, b in whole)
             tall = 2 * round(w / job.shape / 2)
@@ -1094,7 +1094,7 @@ def render(job, start, dur, fps, at, span, text, out, hits=(), shots=None):
                      "scale=%d:%d:flags=fast_bilinear,setsar=1[bg];[all]scale=%d:%d,setsar=1[fg];"
                      "[cut][bg]overlay=enable='%s'[mid];[mid][fg]overlay=0:%d:enable='%s'" % (
                          w // 4, h // 4, w, h, w, tall, on, (h - tall) // 2, on))
-        base += punch(w, h) + ",setsar=1[v0]"
+        base += "[v0]"              # only the cut picture jumps closer: a zoom would push text off the sides of a whole one
     else:
         side = "crop='min(iw,ih*4/3)':ih," if job.style == "blur" else ""
         base = ("[0:v:0]%ssplit[x][y];"
@@ -1256,7 +1256,7 @@ def make(job):
             hits = find_hits(job, c, exc) if job.hype else []
             make_ass(os.path.join(job.work, "clip.ass"), [] if job.look == "none" else c["words"],
                      "" if job.title == "off" else title, dur, job.place, job.look, job.letters, 3.0 if job.title == "start" else dur,
-                     hits, job.style == "meme")
+                     hits, job.style == "meme", 150 if job.style == "center" else 270)     # faces are higher up when they fill the screen
             safe = re.sub(r"[^\w -]+", "", title).strip()[:45] or "clip"
             out = os.path.join(job.work, "%02d %s.mp4" % (i + 1, safe))
             look = 0.0
