@@ -30,7 +30,6 @@ ffmpeg -hide_banner -nostats -i talk.mp4 -af silencedetect=n=-38dB:d=0.7 -f null
 cd $R; for m in fast best; do rm -rf $W/h/work $W/h/out
 MODE=$m SPEAK=tl LOOK=pop python3 -u tests/run_local.py $W/talk.mp4 $W/h $(which ffmpeg) $(which ffprobe) $W/wb/bin/whisper-cli $W/lb/bin/llama-server fd small > log 2>&1 || tail -20 log
 sed "s/^/ENG $m /" log | grep -E '"(title|start|duration|caption|tune|heard)"|seconds|rror'
-awk '{print $1}' log | uniq -c | head -0
 python3 - $W/h $m <<'PY'
 import json, glob, sys
 for f in glob.glob(sys.argv[1] + "/work/*/exact-*.json"): print("WORDS", sys.argv[2], " ".join("%s@%.1f" % (w[2], w[0]) for w in json.load(open(f))))
