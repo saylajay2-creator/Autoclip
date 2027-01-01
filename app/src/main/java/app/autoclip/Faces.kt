@@ -14,12 +14,8 @@ import java.util.concurrent.TimeUnit
 object Faces {
     /** One list for every picture: [left, top, width, height] of each face, all from 0 to 1. */
     fun find(folder: File): JSONArray {
-        val first = folder.listFiles { f -> f.name.endsWith(".jpg") }?.firstOrNull()
-        val look = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        first?.let { BitmapFactory.decodeFile(it.path, look) }
-        val least = if (look.outWidth > 1000) 0.03f else 0.06f      // larger looks are made to find a small camera picture
         val finder = FaceDetection.getClient(FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE).setMinFaceSize(least).build())
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE).setMinFaceSize(0.06f).build())
         try {
             val all = JSONArray()
             for (f in folder.listFiles { f -> f.name.endsWith(".jpg") }.orEmpty().sortedBy { it.name }) {
@@ -31,6 +27,33 @@ object Faces {
                             r.width() / b.width.toDouble(), r.height() / b.height.toDouble())))
                     }
                     b.recycle()
+                }
+                all.put(faces)
+            }
+            return all
+        } finally { finder.close() }
+    }
+
+    /** Looks closely at every corner of 16 pictures: the face in a streamer's camera picture is very small. */
+    fun corners(folder: File): JSONArray {
+        val files = folder.listFiles { f -> f.name.endsWith(".jpg") }.orEmpty().sortedBy { it.name }
+        val finder = FaceDetection.getClient(FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE).setMinFaceSize(0.05f).build())
+        try {
+            val all = JSONArray()
+            val step = maxOf(1.0, files.size / 16.0)
+            for (n in 0 until minOf(16, files.size)) {
+                val faces = JSONArray()
+                val b = BitmapFactory.decodeFile(files[(n * step).toInt()].path) ?: continue
+                val w = b.width / 2
+                val h = b.height / 2
+                for (x in listOf(0, b.width - w)) for (y in listOf(0, (b.height - h) / 2, b.height - h)) {
+                    val part = Bitmap.createScaledBitmap(Bitmap.createBitmap(b, x, y, w, h), w * 2, h * 2, true)
+                    for (f in Tasks.await(finder.process(InputImage.fromBitmap(part, 0)), 20, TimeUnit.SECONDS)) {
+                        val r = f.boundingBox
+                        faces.put(JSONArray(listOf((x + r.left / 2.0) / b.width, (y + r.top / 2.0) / b.height,
+                            r.width() / 2.0 / b.width, r.height() / 2.0 / b.height)))
+                    }
                 }
                 all.put(faces)
             }

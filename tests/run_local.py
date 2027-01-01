@@ -16,6 +16,8 @@ class Listener:
             found = cv2.FaceDetectorYN.create(os.environ["YUNET"], "", (w, h), 0.7).detect(im)[1]
             res.append([[float(f[0]) / w, float(f[1]) / h, float(f[2]) / w, float(f[3]) / h] for f in (found if found is not None else [])])
         return json.dumps(res)
+    def corners(self, folder):
+        return json.dumps(json.loads(self.faces(folder))[::5])
     def average(self, folder):
         import cv2, numpy
         all = [cv2.resize(cv2.imread(os.path.join(folder, n), 0), (320, 180), interpolation=cv2.INTER_AREA).astype(float) for n in os.listdir(folder) if n.endswith(".jpg")]

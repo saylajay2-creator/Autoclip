@@ -106,9 +106,14 @@ class WholeAppTest {
         val made = Clips.all.value.filter { it.video == "Game.mp4" }
         File(out, "game.txt").writeText(Report.rows.value.joinToString("\n") { "${it.first}: ${it.second}" } +
             made.joinToString("") { "\n${it.start} ${it.duration} ${it.title}" })
-        made.forEachIndexed { n, c -> app.contentResolver.openInputStream(Uri.parse(c.uri))!!.use { i -> File(out, "game$n.mp4").outputStream().use { i.copyTo(it) } } }
+        made.forEachIndexed { n, c ->
+            val r = android.media.MediaMetadataRetriever()
+            r.setDataSource(app, Uri.parse(c.uri))
+            r.getFrameAtTime(3_000_000)?.let { b -> File(out, "game$n.jpg").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) } }
+            r.release()
+        }
         assertTrue("moments", listOf(41.0, 76.0).all { t -> made.any { it.start < t && t < it.start + it.duration } })
-        assertTrue("camera", Report.rows.value.first { it.first == "Facecam" }.second.startsWith("found in ${made.size} "))
+        assertTrue("camera " + Report.rows.value.first { it.first == "Facecam" }.second, Report.rows.value.first { it.first == "Facecam" }.second.startsWith("found in ${made.size} "))
         Settings().save(app)
     }
 

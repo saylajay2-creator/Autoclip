@@ -207,7 +207,7 @@ class ClipService : Service() {
         if (f.has("faces")) rows += "Following faces" to f.optString("faces").take(160)
         else if (people + whole > 0) rows += "Following faces" to "%.0f%% of the time, whole picture %.0f%%".format(100 * people / (people + whole), 100 * whole / (people + whole))
         if (i.getBooleanExtra("game", false)) rows += "Gaming" to "${f.optInt("loud")} loud moments found"
-        if (i.getStringExtra("style") == "split") rows += "Facecam" to "found in ${f.optInt("split")} of $made clips"
+        if (i.getStringExtra("style") == "split") rows += "Facecam" to "found in ${f.optInt("split")} of $made clips, faces seen ${f.optJSONArray("camera")?.join(", ") ?: "-"} of 16"
         rows += "Frozen by phone" to if (frozen < 20) "no" else Report.span(frozen)
         if (f.has("language")) rows += "Language" to f.optString("language")
         rows += "Settings" to "${i.getIntExtra("shortest", 25)}-${i.getIntExtra("longest", 60)} s, ${i.getStringExtra("style")}, ${i.getStringExtra("look")}, " +
@@ -230,6 +230,8 @@ class ClipService : Service() {
         }
 
         fun faces(folder: String): String = Faces.find(File(folder)).toString()
+
+        fun corners(folder: String): String = Faces.corners(File(folder)).toString()
 
         fun average(folder: String): String = Faces.average(File(folder)).toString()
 

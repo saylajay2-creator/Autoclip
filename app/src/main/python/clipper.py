@@ -1090,7 +1090,7 @@ def facecam(samples, mean, shape):
     mid = lambda f: (f[0] + f[2] / 2, f[1] + f[3] / 2)
     for seed in [f for faces in small for f in faces][::3]:
         x, y = mid(seed)
-        near = [f for faces in small for f in faces[:] if abs(mid(f)[0] - x) < 0.05 and abs(mid(f)[1] - y) < 0.08]
+        near = [fs[0] for fs in ([f for f in faces if abs(mid(f)[0] - x) < 0.05 and abs(mid(f)[1] - y) < 0.08] for faces in small) if fs]
         if len(near) > len(best):
             best = near
     if not samples or len(best) < 0.4 * len(samples):
@@ -1154,11 +1154,13 @@ def watch(job, start, dur, at, span, text):
                                    "[b]scale=160:-2:flags=fast_bilinear,select='gt(scene,0.22)',metadata=print:file=looks/cuts.txt[cuts]" % (1120 if job.style == "split" else 640, LOOKS_A_SECOND),
                 "-map", "[faces]", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "4", "looks/%05d.jpg", "-map", "[cuts]", "-f", "null", "-"],
                5, dur, at, span * 0.6, text)
-        samples = json.loads(str(job.listener.faces(folder)))
         if job.style == "split":
+            samples = json.loads(str(job.listener.corners(folder)))
+            job.info.setdefault("camera", []).append(sum(bool(x) for x in samples))
             spot = facecam(samples, json.loads(str(job.listener.average(folder))), job.shape)
             if spot:
                 return spot
+        samples = json.loads(str(job.listener.faces(folder)))
         with open(os.path.join(folder, "cuts.txt")) as f:
             cuts = [float(x) for x in re.findall(r"pts_time:([\d.]+)", f.read())]
         return framing(samples, cuts, dur, job.shape) if samples else None
